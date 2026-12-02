@@ -7,15 +7,16 @@ panels:
   status: built
   audience: Senior managers, team leads
   decision: How much GPU capacity is wasted right now.
-  definition: 'GPUs in open IDLE intervals (every stage), in the cluster scope. Label: all GPUs in open
-    intervals and the UNKNOWN ones.'
+  definition: 'GPUs in open IDLE intervals (every stage), in the selected networks and clusters. Label:
+    all GPUs in open intervals and the UNKNOWN ones.'
   unit: GPUs
   numerator: sum(gpus) of open IDLE intervals
   denominator: null
   population: Every GPU server server-scan lists (the only inventory source, ADR-0008).
   window: now
   filters:
-  - cluster
+  - net1
+  - net2
   exclusions: PRODUCTIVE, NOT_CHARGED and UNKNOWN GPUs (UNKNOWN shown in the label).
   query: grafana/dashboards/ttv-home.json#1
   lineage:
@@ -24,17 +25,20 @@ panels:
   - capacity_intervals.gpus
   - capacity_intervals.cluster
   - capacity_intervals.evidence
+  - cluster_networks.network
+  - site_networks.network
+  - assets.site
   freshness: Latest engine scan (every 5 min); 'Data as of' on the summary page.
   baseline: null
   direction: lower_is_better
   thresholds: null
   uncertainty: null
-  missing_data: Before the first scan, or for a cluster filter that matches no GPU, the value is empty
-    ('no data yet'), never 0. After that an empty team is a real 0. GPUs with no data (UNKNOWN) are never
-    counted as wasted; their count is in the label.
+  missing_data: Before the first scan, or for a network or cluster selection that matches no GPU, the
+    value is empty ('no data yet'), never 0. After that an empty team is a real 0. GPUs with no data (UNKNOWN)
+    are never counted as wasted; their count is in the label.
   value_kind: observed
   gate: core
-  privileges: SELECT on capacity_intervals
+  privileges: SELECT on capacity_intervals, cluster_networks, site_networks, assets
   cardinality: 1 value
   drilldown: ttv-home#3
   action: null
@@ -54,7 +58,8 @@ panels:
   population: Every GPU server server-scan lists (the only inventory source, ADR-0008).
   window: selected range
   filters:
-  - cluster
+  - net1
+  - net2
   exclusions: null
   query: grafana/dashboards/ttv-home.json#2
   lineage:
@@ -63,17 +68,20 @@ panels:
   - capacity_intervals.gpus
   - capacity_intervals.cluster
   - capacity_intervals.evidence
+  - cluster_networks.network
+  - site_networks.network
+  - assets.site
   freshness: Latest engine scan (every 5 min); 'Data as of' on the summary page.
   baseline: null
   direction: lower_is_better
   thresholds: null
   uncertainty: '''at least'' when the range starts before the first scan.'
-  missing_data: 'Empty (''no data yet'') when no interval in the cluster scope overlaps the range. When
-    the range starts before the first ok or partial engine scan, the label says ''at least'' (a lower
-    bound: time before observation is unknown, never zero).'
+  missing_data: 'Empty (''no data yet'') when no interval in the selected networks and clusters overlaps
+    the range. When the range starts before the first ok or partial engine scan, the label says ''at least''
+    (a lower bound: time before observation is unknown, never zero).'
   value_kind: observed
   gate: core
-  privileges: SELECT on capacity_intervals
+  privileges: SELECT on capacity_intervals, cluster_networks, site_networks, assets
   cardinality: 1 value
   drilldown: null
   action: null
@@ -95,7 +103,8 @@ panels:
   population: Every GPU server server-scan lists (the only inventory source, ADR-0008).
   window: now
   filters:
-  - cluster
+  - net1
+  - net2
   exclusions: null
   query: grafana/dashboards/ttv-home.json#3
   lineage:
@@ -105,16 +114,19 @@ panels:
   - capacity_intervals.cluster
   - capacity_intervals.evidence
   - capacity_intervals.reason_code
+  - cluster_networks.network
+  - site_networks.network
+  - assets.site
   freshness: Latest engine scan (every 5 min); 'Data as of' on the summary page.
   baseline: null
   direction: neutral
   thresholds: null
   uncertainty: null
-  missing_data: No row (no data yet) before the first scan or for a cluster filter with no GPUs; afterwards
-    an empty group is a real 0.
+  missing_data: No row (no data yet) before the first scan or for a network or cluster selection with
+    no GPUs; afterwards an empty group is a real 0.
   value_kind: observed
   gate: core
-  privileges: SELECT on capacity_intervals
+  privileges: SELECT on capacity_intervals, cluster_networks, site_networks, assets
   cardinality: 6 values
   drilldown: null
   action: null
@@ -168,7 +180,8 @@ panels:
   population: Every GPU server server-scan lists (the only inventory source, ADR-0008).
   window: now
   filters:
-  - cluster
+  - net1
+  - net2
   exclusions: null
   query: grafana/dashboards/ttv-home.json#5
   lineage:
@@ -181,6 +194,9 @@ panels:
   - pricing_rates.per_gpu_hour_usd
   - pricing_selection.snapshot_id
   - pricing_snapshots.publication_date
+  - cluster_networks.network
+  - site_networks.network
+  - assets.site
   freshness: Latest engine scan (every 5 min); 'Data as of' on the summary page.
   baseline: null
   direction: lower_is_better
@@ -188,13 +204,14 @@ panels:
   uncertainty: 'AWS On-Demand equivalent (us-east-1), a comparison, not our bill (ADR-0003): present-day
     valuation, every GPU-hour at one snapshot (pricing_selection, else the latest by publication date
     then capture time). GPU-hours whose model has no rate make it ''at least''.'
-  missing_data: 'Before the first scan, or for a cluster filter that matches no GPU, the value is empty
-    (''no data yet''), never 0. After that an empty team is a real 0. GPUs with no data (UNKNOWN) are
-    never counted as wasted; their count is in the label. Money: ''no AWS price list'' or ''no AWS price'',
-    never $0.'
+  missing_data: 'Before the first scan, or for a network or cluster selection that matches no GPU, the
+    value is empty (''no data yet''), never 0. After that an empty team is a real 0. GPUs with no data
+    (UNKNOWN) are never counted as wasted; their count is in the label. Money: ''no AWS price list'' or
+    ''no AWS price'', never $0.'
   value_kind: observed
   gate: core
-  privileges: SELECT on capacity_intervals, gpu_model_aliases, pricing_rates, pricing_selection, pricing_snapshots
+  privileges: SELECT on capacity_intervals, gpu_model_aliases, pricing_rates, pricing_selection, pricing_snapshots,
+    cluster_networks, site_networks, assets
   cardinality: 1 value
   drilldown: ttv-samurai
   action: Open the Samurai page.
@@ -215,7 +232,8 @@ panels:
   population: Every GPU server server-scan lists (the only inventory source, ADR-0008).
   window: now
   filters:
-  - cluster
+  - net1
+  - net2
   exclusions: null
   query: grafana/dashboards/ttv-home.json#6
   lineage:
@@ -228,6 +246,9 @@ panels:
   - pricing_rates.per_gpu_hour_usd
   - pricing_selection.snapshot_id
   - pricing_snapshots.publication_date
+  - cluster_networks.network
+  - site_networks.network
+  - assets.site
   freshness: Latest engine scan (every 5 min); 'Data as of' on the summary page.
   baseline: null
   direction: lower_is_better
@@ -235,13 +256,14 @@ panels:
   uncertainty: 'AWS On-Demand equivalent (us-east-1), a comparison, not our bill (ADR-0003): present-day
     valuation, every GPU-hour at one snapshot (pricing_selection, else the latest by publication date
     then capture time). GPU-hours whose model has no rate make it ''at least''.'
-  missing_data: 'Before the first scan, or for a cluster filter that matches no GPU, the value is empty
-    (''no data yet''), never 0. After that an empty team is a real 0. GPUs with no data (UNKNOWN) are
-    never counted as wasted; their count is in the label. Money: ''no AWS price list'' or ''no AWS price'',
-    never $0.'
+  missing_data: 'Before the first scan, or for a network or cluster selection that matches no GPU, the
+    value is empty (''no data yet''), never 0. After that an empty team is a real 0. GPUs with no data
+    (UNKNOWN) are never counted as wasted; their count is in the label. Money: ''no AWS price list'' or
+    ''no AWS price'', never $0.'
   value_kind: observed
   gate: core
-  privileges: SELECT on capacity_intervals, gpu_model_aliases, pricing_rates, pricing_selection, pricing_snapshots
+  privileges: SELECT on capacity_intervals, gpu_model_aliases, pricing_rates, pricing_selection, pricing_snapshots,
+    cluster_networks, site_networks, assets
   cardinality: 1 value
   drilldown: ttv-redbull
   action: Open the Redbull page.
@@ -262,7 +284,8 @@ panels:
   population: Every GPU server server-scan lists (the only inventory source, ADR-0008).
   window: now
   filters:
-  - cluster
+  - net1
+  - net2
   exclusions: null
   query: grafana/dashboards/ttv-home.json#7
   lineage:
@@ -275,6 +298,9 @@ panels:
   - pricing_rates.per_gpu_hour_usd
   - pricing_selection.snapshot_id
   - pricing_snapshots.publication_date
+  - cluster_networks.network
+  - site_networks.network
+  - assets.site
   freshness: Latest engine scan (every 5 min); 'Data as of' on the summary page.
   baseline: null
   direction: lower_is_better
@@ -282,13 +308,14 @@ panels:
   uncertainty: 'AWS On-Demand equivalent (us-east-1), a comparison, not our bill (ADR-0003): present-day
     valuation, every GPU-hour at one snapshot (pricing_selection, else the latest by publication date
     then capture time). GPU-hours whose model has no rate make it ''at least''.'
-  missing_data: 'Before the first scan, or for a cluster filter that matches no GPU, the value is empty
-    (''no data yet''), never 0. After that an empty team is a real 0. GPUs with no data (UNKNOWN) are
-    never counted as wasted; their count is in the label. Money: ''no AWS price list'' or ''no AWS price'',
-    never $0.'
+  missing_data: 'Before the first scan, or for a network or cluster selection that matches no GPU, the
+    value is empty (''no data yet''), never 0. After that an empty team is a real 0. GPUs with no data
+    (UNKNOWN) are never counted as wasted; their count is in the label. Money: ''no AWS price list'' or
+    ''no AWS price'', never $0.'
   value_kind: observed
   gate: core
-  privileges: SELECT on capacity_intervals, gpu_model_aliases, pricing_rates, pricing_selection, pricing_snapshots
+  privileges: SELECT on capacity_intervals, gpu_model_aliases, pricing_rates, pricing_selection, pricing_snapshots,
+    cluster_networks, site_networks, assets
   cardinality: 1 value
   drilldown: ttv-popai
   action: Open the POPAI page.
@@ -309,7 +336,8 @@ panels:
   population: Every GPU server server-scan lists (the only inventory source, ADR-0008).
   window: now
   filters:
-  - cluster
+  - net1
+  - net2
   exclusions: null
   query: grafana/dashboards/ttv-home.json#8
   lineage:
@@ -322,6 +350,9 @@ panels:
   - pricing_rates.per_gpu_hour_usd
   - pricing_selection.snapshot_id
   - pricing_snapshots.publication_date
+  - cluster_networks.network
+  - site_networks.network
+  - assets.site
   freshness: Latest engine scan (every 5 min); 'Data as of' on the summary page.
   baseline: null
   direction: lower_is_better
@@ -329,13 +360,14 @@ panels:
   uncertainty: 'AWS On-Demand equivalent (us-east-1), a comparison, not our bill (ADR-0003): present-day
     valuation, every GPU-hour at one snapshot (pricing_selection, else the latest by publication date
     then capture time). GPU-hours whose model has no rate make it ''at least''.'
-  missing_data: 'Before the first scan, or for a cluster filter that matches no GPU, the value is empty
-    (''no data yet''), never 0. After that an empty team is a real 0. GPUs with no data (UNKNOWN) are
-    never counted as wasted; their count is in the label. Money: ''no AWS price list'' or ''no AWS price'',
-    never $0.'
+  missing_data: 'Before the first scan, or for a network or cluster selection that matches no GPU, the
+    value is empty (''no data yet''), never 0. After that an empty team is a real 0. GPUs with no data
+    (UNKNOWN) are never counted as wasted; their count is in the label. Money: ''no AWS price list'' or
+    ''no AWS price'', never $0.'
   value_kind: observed
   gate: core
-  privileges: SELECT on capacity_intervals, gpu_model_aliases, pricing_rates, pricing_selection, pricing_snapshots
+  privileges: SELECT on capacity_intervals, gpu_model_aliases, pricing_rates, pricing_selection, pricing_snapshots,
+    cluster_networks, site_networks, assets
   cardinality: 1 value
   drilldown: ttv-apply
   action: Open the Apply page.
@@ -356,7 +388,8 @@ panels:
   population: Every GPU server server-scan lists (the only inventory source, ADR-0008).
   window: now
   filters:
-  - cluster
+  - net1
+  - net2
   exclusions: null
   query: grafana/dashboards/ttv-home.json#9
   lineage:
@@ -369,6 +402,9 @@ panels:
   - pricing_rates.per_gpu_hour_usd
   - pricing_selection.snapshot_id
   - pricing_snapshots.publication_date
+  - cluster_networks.network
+  - site_networks.network
+  - assets.site
   freshness: Latest engine scan (every 5 min); 'Data as of' on the summary page.
   baseline: null
   direction: lower_is_better
@@ -376,13 +412,14 @@ panels:
   uncertainty: 'AWS On-Demand equivalent (us-east-1), a comparison, not our bill (ADR-0003): present-day
     valuation, every GPU-hour at one snapshot (pricing_selection, else the latest by publication date
     then capture time). GPU-hours whose model has no rate make it ''at least''.'
-  missing_data: 'Before the first scan, or for a cluster filter that matches no GPU, the value is empty
-    (''no data yet''), never 0. After that an empty team is a real 0. GPUs with no data (UNKNOWN) are
-    never counted as wasted; their count is in the label. Money: ''no AWS price list'' or ''no AWS price'',
-    never $0.'
+  missing_data: 'Before the first scan, or for a network or cluster selection that matches no GPU, the
+    value is empty (''no data yet''), never 0. After that an empty team is a real 0. GPUs with no data
+    (UNKNOWN) are never counted as wasted; their count is in the label. Money: ''no AWS price list'' or
+    ''no AWS price'', never $0.'
   value_kind: observed
   gate: core
-  privileges: SELECT on capacity_intervals, gpu_model_aliases, pricing_rates, pricing_selection, pricing_snapshots
+  privileges: SELECT on capacity_intervals, gpu_model_aliases, pricing_rates, pricing_selection, pricing_snapshots,
+    cluster_networks, site_networks, assets
   cardinality: 1 value
   drilldown: ttv-ml
   action: Open the Machine Learning page.
@@ -403,7 +440,8 @@ panels:
   population: Every GPU server server-scan lists (the only inventory source, ADR-0008).
   window: selected range
   filters:
-  - cluster
+  - net1
+  - net2
   exclusions: null
   query: grafana/dashboards/ttv-home.json#10
   lineage:
@@ -412,6 +450,9 @@ panels:
   - capacity_intervals.gpus
   - capacity_intervals.cluster
   - capacity_intervals.evidence
+  - cluster_networks.network
+  - site_networks.network
+  - assets.site
   freshness: Latest engine scan (every 5 min); 'Data as of' on the summary page.
   baseline: null
   direction: lower_is_better
@@ -420,7 +461,7 @@ panels:
   missing_data: Nothing before the first ok or partial engine scan (no evidence then).
   value_kind: observed
   gate: core
-  privileges: SELECT on capacity_intervals
+  privileges: SELECT on capacity_intervals, cluster_networks, site_networks, assets
   cardinality: 6 series
   drilldown: null
   action: null
@@ -441,7 +482,8 @@ panels:
   population: Every GPU server server-scan lists (the only inventory source, ADR-0008).
   window: selected range
   filters:
-  - cluster
+  - net1
+  - net2
   exclusions: null
   query: grafana/dashboards/ttv-home.json#11
   lineage:
@@ -454,6 +496,9 @@ panels:
   - pricing_rates.per_gpu_hour_usd
   - pricing_selection.snapshot_id
   - pricing_snapshots.publication_date
+  - cluster_networks.network
+  - site_networks.network
+  - assets.site
   freshness: Latest engine scan (every 5 min); 'Data as of' on the summary page.
   baseline: null
   direction: lower_is_better
@@ -466,7 +511,8 @@ panels:
     a real 0.'
   value_kind: benchmark
   gate: core
-  privileges: SELECT on capacity_intervals, gpu_model_aliases, pricing_rates, pricing_selection, pricing_snapshots
+  privileges: SELECT on capacity_intervals, gpu_model_aliases, pricing_rates, pricing_selection, pricing_snapshots,
+    cluster_networks, site_networks, assets
   cardinality: 1 value
   drilldown: null
   action: null
@@ -487,7 +533,8 @@ panels:
   population: Every GPU server server-scan lists (the only inventory source, ADR-0008).
   window: now
   filters:
-  - cluster
+  - net1
+  - net2
   exclusions: null
   query: grafana/dashboards/ttv-home.json#12
   lineage:
@@ -500,6 +547,9 @@ panels:
   - pricing_rates.per_gpu_hour_usd
   - pricing_selection.snapshot_id
   - pricing_snapshots.publication_date
+  - cluster_networks.network
+  - site_networks.network
+  - assets.site
   freshness: Latest engine scan (every 5 min); 'Data as of' on the summary page.
   baseline: null
   direction: lower_is_better
@@ -512,7 +562,8 @@ panels:
     a real 0.'
   value_kind: benchmark
   gate: core
-  privileges: SELECT on capacity_intervals, gpu_model_aliases, pricing_rates, pricing_selection, pricing_snapshots
+  privileges: SELECT on capacity_intervals, gpu_model_aliases, pricing_rates, pricing_selection, pricing_snapshots,
+    cluster_networks, site_networks, assets
   cardinality: 1 value
   drilldown: null
   action: null
@@ -534,7 +585,8 @@ panels:
   population: Every GPU server server-scan lists (the only inventory source, ADR-0008).
   window: now
   filters:
-  - cluster
+  - net1
+  - net2
   exclusions: null
   query: grafana/dashboards/ttv-home.json#13
   lineage:
@@ -548,6 +600,9 @@ panels:
   - pricing_rates.per_gpu_hour_usd
   - pricing_selection.snapshot_id
   - pricing_snapshots.publication_date
+  - cluster_networks.network
+  - site_networks.network
+  - assets.site
   freshness: Latest engine scan (every 5 min); 'Data as of' on the summary page.
   baseline: null
   direction: neutral
@@ -555,11 +610,12 @@ panels:
   uncertainty: 'AWS On-Demand equivalent (us-east-1), a comparison, not our bill (ADR-0003): present-day
     valuation, every GPU-hour at one snapshot (pricing_selection, else the latest by publication date
     then capture time). GPU-hours whose model has no rate make it ''at least''.'
-  missing_data: No rows before the first scan or for a cluster filter with no GPUs. A model with no rate
-    reads 'no AWS price', never $0; the total reads '≥' when any wasted GPU is unpriced.
+  missing_data: No rows before the first scan or for a network or cluster selection with no GPUs. A model
+    with no rate reads 'no AWS price', never $0; the total reads '≥' when any wasted GPU is unpriced.
   value_kind: observed
   gate: core
-  privileges: SELECT on capacity_intervals, gpu_model_aliases, pricing_rates, pricing_selection, pricing_snapshots
+  privileges: SELECT on capacity_intervals, gpu_model_aliases, pricing_rates, pricing_selection, pricing_snapshots,
+    cluster_networks, site_networks, assets
   cardinality: one row per GPU model, plus the total
   drilldown: null
   action: null

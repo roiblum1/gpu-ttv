@@ -22,7 +22,7 @@ import httpx
 import structlog
 
 from ttv.config import ClusterConnection
-from ttv.models import PodPower, ThanosSnapshot
+from ttv.models import GpuPowerNow, PodPower, ThanosSnapshot
 from ttv.sources.http import (
     SourceError,
     SourceErrorKind,
@@ -41,6 +41,7 @@ XID_METRIC = "DCGM_FI_DEV_XID_ERRORS"
 PROF_ACTIVITY = "DCGM_FI_PROF_GR_ENGINE_ACTIVE"
 UTIL_ACTIVITY = "DCGM_FI_DEV_GPU_UTIL"
 MIXED_ACTIVITY = "mixed"
+DEFAULT_NOW_WINDOW = timedelta(minutes=5)
 _ALLOWED_PARAMS = frozenset({"query", "time", "partial_response"})
 _LABEL_NAME = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
 # Thanos merges PromQL info annotations into `warnings` (lab-tested on OCP 4.22); they say
@@ -110,7 +111,8 @@ class Queries:
     The PromQL one fetch sends, in this order.
 
     Attributes:
-        gpus (str): Distinct GPU UUIDs per node (D1, D2).
+        gpus (str): Every GPU per node (D1, D2), with its model and network labels and its
+            average power over the scan interval (ADR-0010).
         xid (str): Non-zero last XID per GPU.
         prof (str): Peak `GR_ENGINE_ACTIVE` per pod over the activity window (0-1).
         util (str): Peak `GPU_UTIL` per pod over the activity window, scaled to 0-1.
@@ -146,7 +148,10 @@ class Queries:
 
 
 def build_queries(
-    conn: ClusterConnection, activity_window: timedelta, power_window: timedelta | None = None
+    conn: ClusterConnection,
+    activity_window: timedelta,
+    power_window: timedelta | None = None,
+    now_window: timedelta = DEFAULT_NOW_WINDOW,
 ) -> Queries:
     """
     Build the fetch's PromQL from the connection's DCGM label names and the windows.
@@ -156,6 +161,8 @@ def build_queries(
         activity_window (timedelta): `max_over_time()` range for GPU activity and peak power.
         power_window (timedelta | None): `avg_over_time()` range for average power (the
             serving demand window); None uses `activity_window`.
+        now_window (timedelta): `avg_over_time()` range of each GPU's present power (the scan
+            interval, so consecutive scans cover the timeline).
 
     Returns:
         Queries: The queries.
@@ -169,6 +176,7 @@ def build_queries(
         conn.dcgm_pod_label,
         conn.dcgm_namespace_label,
         conn.dcgm_model_label,
+        conn.network_label,
     )
     bad = [name for name in labels if not _LABEL_NAME.fullmatch(name)]
     if bad:
@@ -178,6 +186,7 @@ def build_queries(
     activity = format_window(activity_window)
     average = format_window(power_window or activity_window)
     per_gpu = f"{node}, {uuid}, {ns}, {pod}, {conn.dcgm_model_label}"
+    each_gpu = ", ".join(dict.fromkeys((node, uuid, conn.dcgm_model_label, conn.network_label)))
 
     def peak(metric: str) -> str:
         """
@@ -192,7 +201,7 @@ def build_queries(
         return f'max by ({ns}, {pod}) (max_over_time({metric}{{{pod}!=""}}[{activity}]))'
 
     return Queries(
-        gpus=f"group by ({node}, {uuid}) ({POWER_METRIC})",
+        gpus=(f"max by ({each_gpu}) (avg_over_time({POWER_METRIC}[{format_window(now_window)}]))"),
         xid=f"max by ({node}, {uuid}) ({XID_METRIC}) != 0",
         prof=peak(PROF_ACTIVITY),
         util=f"{peak(UTIL_ACTIVITY)} / 100",
@@ -375,6 +384,50 @@ def gpu_power(
     return power, {node: tuple(sorted(v, reverse=True)) for node, v in free.items()}
 
 
+def power_now(
+    samples: Sequence[Sample],
+    limits: Mapping[tuple[str, str], float],
+    conn: ClusterConnection,
+    rated: Callable[[str], float | None],
+    tally: _Tally,
+) -> dict[str, GpuPowerNow]:
+    """
+    Each GPU's power over the scan interval, model, network and rating (ADR-0010).
+
+    Args:
+        samples (Sequence[Sample]): The `gpus` query's samples, in watts.
+        limits (Mapping[tuple[str, str], float]): `(node, uuid)` → power limit in watts.
+        conn (ClusterConnection): The DCGM and network label names.
+        rated (Callable[[str], float | None]): Rated watts by model name.
+        tally (_Tally): Counts what was rejected.
+
+    Returns:
+        dict[str, GpuPowerNow]: GPU UUID → its reading; the highest wins if a GPU has several
+            series (its labels changed during the window).
+    """
+    out: dict[str, GpuPowerNow] = {}
+    for s in samples:
+        node, uuid = s.labels.get(conn.dcgm_node_label, ""), s.labels.get(conn.dcgm_uuid_label, "")
+        if not node or not uuid:
+            continue
+        watts: float | None = s.value
+        if not 0 <= s.value <= MAX_WATTS:
+            tally.rejected_samples += 1
+            watts = None
+        model = s.labels.get(conn.dcgm_model_label, "")
+        reading = GpuPowerNow(
+            node=node,
+            model=model,
+            network=s.labels.get(conn.network_label, ""),
+            watts=watts,
+            rated_watts=limits.get((node, uuid)) or rated(model),
+        )
+        seen = out.get(uuid)
+        if seen is None or (reading.watts or -1.0) > (seen.watts or -1.0):
+            out[uuid] = reading
+    return out
+
+
 def merge_activity(
     prof: Mapping[tuple[str, str], float], util: Mapping[tuple[str, str], float]
 ) -> tuple[dict[tuple[str, str], float], str | None]:
@@ -411,6 +464,7 @@ class ThanosSource:
         activity_window: timedelta,
         timeout_seconds: float,
         power_window: timedelta | None = None,
+        now_window: timedelta = DEFAULT_NOW_WINDOW,
         rated_watts: Callable[[str], float | None] = lambda _model: None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
@@ -422,6 +476,7 @@ class ThanosSource:
             activity_window (timedelta): `AllocatedIdlePolicy.window`.
             timeout_seconds (float): Deadline for one whole fetch (and for each request).
             power_window (timedelta | None): Average-power window (`ServingPolicy.demand_window`).
+            now_window (timedelta): Window of each GPU's present power (the scan interval).
             rated_watts (Callable[[str], float | None]): Rated watts by GPU model name, used
                 when DCGM exports no power limit (`PowerPolicy.rated_watts`).
             transport (httpx.AsyncBaseTransport | None): Test transport; None for the network.
@@ -436,7 +491,7 @@ class ThanosSource:
         self._base_url = httpx.URL(conn.thanos_url.rstrip("/"))
         if self._base_url.scheme != "https" or not self._base_url.host:
             raise ValueError(f"{conn.name}: thanos_url must be an absolute https URL")
-        self.queries = build_queries(conn, activity_window, power_window)
+        self.queries = build_queries(conn, activity_window, power_window, now_window)
         self._rated = rated_watts
         self._timeout = timeout_seconds
         self._lock = asyncio.Lock()
@@ -577,7 +632,8 @@ class ThanosSource:
         dcgm_gpu = (conn.dcgm_node_label, conn.dcgm_uuid_label)
         dcgm_pod = (conn.dcgm_namespace_label, conn.dcgm_pod_label)
         gpus: dict[str, set[str]] = {}
-        for node, uuid in _keyed(await run(q.gpus), dcgm_gpu, tally):
+        gpu_series = await run(q.gpus)
+        for node, uuid in _keyed(gpu_series, dcgm_gpu, tally):
             gpus.setdefault(node, set()).add(uuid)
         xids: dict[str, dict[str, float]] = {}
         for (node, uuid), xid in _keyed(await run(q.xid), dcgm_gpu, tally).items():
@@ -588,6 +644,7 @@ class ThanosSource:
         power_peak, power_avg = await run(q.power_peak), await run(q.power_avg)
         limits = _keyed(await run(q.power_limit), dcgm_gpu, tally, low=1.0, high=MAX_WATTS)
         power, free_power = gpu_power(power_peak, power_avg, limits, conn, self._rated, tally)
+        now_power = power_now(gpu_series, limits, conn, self._rated, tally)
         if tally.skipped_series or tally.rejected_samples:
             log.debug("thanos.series_dropped", source=self.source, **dataclasses.asdict(tally))
         snapshot = ThanosSnapshot(
@@ -599,6 +656,7 @@ class ThanosSource:
             activity_metric=activity_metric,
             power_by_pod=power,
             free_gpu_power_by_node=free_power,
+            gpu_power_now=now_power,
         )
         return snapshot, tally
 

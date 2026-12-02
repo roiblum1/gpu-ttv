@@ -393,6 +393,26 @@ class PodPower:
 
 
 @dataclass(frozen=True)
+class GpuPowerNow:
+    """
+    One GPU's power over the last scan interval, with the labels the network page needs.
+
+    Attributes:
+        node (str): Value of the DCGM node label.
+        model (str): DCGM model name; empty when the series has none.
+        network (str): Value of the cluster's network label; empty when absent (ADR-0010).
+        watts (float | None): Average power over the scan interval; None when out of range.
+        rated_watts (float | None): Power limit or policy rating; None when unknown.
+    """
+
+    node: str
+    model: str
+    network: str
+    watts: float | None
+    rated_watts: float | None
+
+
+@dataclass(frozen=True)
 class ThanosSnapshot:
     """
     One complete read of a target cluster's Thanos querier.
@@ -409,6 +429,8 @@ class ThanosSnapshot:
         power_by_pod (Mapping[tuple[str, str], PodPower]): `(namespace, pod)` → GPU power.
         free_gpu_power_by_node (Mapping[str, tuple[float, ...]]): Per value of the DCGM node
             label, the peak power share of each rated GPU whose series has no pod.
+        gpu_power_now (Mapping[str, GpuPowerNow]): GPU UUID → its power over the last scan
+            interval (ADR-0010).
     """
 
     cluster: str
@@ -419,6 +441,7 @@ class ThanosSnapshot:
     activity_metric: str | None = None
     power_by_pod: Mapping[tuple[str, str], PodPower] = field(default_factory=dict)
     free_gpu_power_by_node: Mapping[str, tuple[float, ...]] = field(default_factory=dict)
+    gpu_power_now: Mapping[str, GpuPowerNow] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

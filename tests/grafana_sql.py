@@ -10,16 +10,21 @@ arguments; `$__timeGroup(...)` directly followed by `,` gets `AS "time"`).
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 POSTGRES_TYPE = "grafana-postgresql-datasource"
 POSTGRES_UID = "ttv-postgres"
 ALL = "$__all"
+# The network dropdowns' placeholders and the Helm chart's default `grafana.networks` (ADR-0010).
+NETWORK_TOKENS = ("@@TTV_NETWORK_1@@", "@@TTV_NETWORK_2@@")
+DEFAULT_NETWORKS = ("network1", "network2")
 
 # Grafana's templateSrv pattern: $var, [[var:fmt]], ${var.field:fmt}.
 _VARIABLE = re.compile(
@@ -122,7 +127,7 @@ class PanelQuery:
     @property
     def label(self) -> str:
         """
-        Return a short id for test names, e.g. `ttv-apply#5A` or `ttv-apply$cluster`.
+        Return a short id for test names, e.g. `ttv-apply#5A` or `ttv-apply$net1`.
 
         Returns:
             str: The label.
@@ -130,6 +135,36 @@ class PanelQuery:
         if self.panel_id is None:
             return f"{self.dashboard}${self.ref_id}"
         return f"{self.dashboard}#{self.panel_id}{self.ref_id}"
+
+
+def with_networks(text: str, networks: Sequence[str] = DEFAULT_NETWORKS) -> str:
+    """
+    Replace the network placeholders as `deploy/helm/gpu-ttv/templates/grafana.yaml` does.
+
+    Args:
+        text (str): Dashboard JSON as stored in the repo.
+        networks (Sequence[str]): The two network names (`grafana.networks`).
+
+    Returns:
+        str: The text with `@@TTV_NETWORK_1@@` and `@@TTV_NETWORK_2@@` replaced.
+    """
+    for token, name in zip(NETWORK_TOKENS, networks, strict=True):
+        text = text.replace(token, name)
+    return text
+
+
+def load_dashboard(path: Path, networks: Sequence[str] = DEFAULT_NETWORKS) -> dict[str, Any]:
+    """
+    Load a dashboard as the Helm chart provisions it (placeholders replaced).
+
+    Args:
+        path (Path): Dashboard JSON file.
+        networks (Sequence[str]): The two network names.
+
+    Returns:
+        dict[str, Any]: The dashboard.
+    """
+    return json.loads(with_networks(path.read_text(), networks))
 
 
 def iter_panels(dashboard: Mapping[str, Any]) -> Iterator[dict[str, Any]]:

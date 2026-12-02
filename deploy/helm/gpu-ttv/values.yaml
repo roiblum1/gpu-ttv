@@ -71,6 +71,8 @@ settings: {}
 #  TTV_SCAN_INTERVAL_SECONDS: 300
 #  TTV_DETAIL_MAX_PER_SCAN: 1000
 #  TTV_PRICING_SNAPSHOT: ""
+#  TTV_POWER_HISTORY: 400d     # GPU power readings of the Power page (ADR-0010)
+#  TTV_SCAN_LOG: "true"        # per-scan log lines: workloads, power, waste per network (ADR-0011)
 
 engine:
   # Engines share one Postgres advisory lock: only the holder scans; others wait (not ready) behind it.
@@ -148,6 +150,9 @@ networkPolicy:
 # from the repo's grafana/ files. The Grafana container needs TTV_PG_* (grafana/README.md, "Install").
 grafana:
   namespace: ""   # where the sidecars watch; default: the release namespace
+  # The two networks of ADR-0010, in dropdown order: each page gets a "<name> clusters" dropdown.
+  # Each name must equal a `network` label value on the metrics (or a clusters.yaml `network:`).
+  networks: [network1, network2]
   dashboards:
     enabled: false
     labels:

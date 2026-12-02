@@ -128,6 +128,8 @@ async def _run(args: argparse.Namespace) -> int:
         clusters=cluster_sources,
         cluster_timeout=settings.cluster_timeout_seconds,
         pricing=pricing,
+        power_history=settings.power_history,
+        scan_log=settings.scan_log,
     )
     log.info(
         "engine.start",
@@ -197,6 +199,7 @@ def _cluster_sources(
                 activity_window=policy.allocated_idle.window,
                 timeout_seconds=settings.cluster_timeout_seconds,
                 power_window=policy.serving.demand_window,
+                now_window=timedelta(seconds=settings.scan_interval_seconds),
                 rated_watts=policy.power.rated_watts,
             ),
             pod_metrics=PodMetricsSource(

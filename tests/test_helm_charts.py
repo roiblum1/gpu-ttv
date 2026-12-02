@@ -6,6 +6,7 @@ is not on PATH (GitLab CI copies it in, GitHub runners have it).
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import subprocess
@@ -16,6 +17,7 @@ from typing import Any
 import pytest
 import yaml
 
+from grafana_sql import NETWORK_TOKENS, with_networks
 from ttv.config import ClustersFile, Policy, Settings
 from ttv.models import Stage
 
@@ -212,15 +214,20 @@ def test_secrets_are_referenced_by_name_only(full_docs: list[dict[str, Any]]) ->
     assert refs == {"ttv-database"}
 
 
+def dashboards(docs: list[dict[str, Any]]) -> dict[str, str]:
+    """The rendered dashboard files, by file name."""
+    maps = by_kind(docs, "ConfigMap")
+    return {k: v for cm in maps.values()
+            if cm["metadata"]["labels"].get("grafana_dashboard") == "1"
+            for k, v in cm["data"].items()}  # fmt: skip
+
+
 def test_grafana_config_maps_are_the_repo_files(full_docs: list[dict[str, Any]]) -> None:
-    maps = by_kind(full_docs, "ConfigMap")
-    dashboards = {k: v for cm in maps.values()
-                  if cm["metadata"]["labels"].get("grafana_dashboard") == "1"
-                  for k, v in cm["data"].items()}  # fmt: skip
+    rendered = dashboards(full_docs)
     files = sorted((GRAFANA / "dashboards").glob("*.json"))
-    assert sorted(dashboards) == [f.name for f in files]
-    for f in files:
-        assert dashboards[f.name] == f.read_text(), f.name
+    assert sorted(rendered) == [f.name for f in files]
+    for f in files:  # the default network names replace the placeholders, nothing else changes
+        assert rendered[f.name] == with_networks(f.read_text()), f.name
     provisioning = GRAFANA / "provisioning"
     assert (
         config_map_file(full_docs, "-grafana-datasource", "ttv.yaml")
@@ -231,6 +238,39 @@ def test_grafana_config_maps_are_the_repo_files(full_docs: list[dict[str, Any]])
             config_map_file(full_docs, "-grafana-alerting", name)
             == (provisioning / "alerting" / name).read_text()
         )
+
+
+def test_network_names_go_into_the_dashboards() -> None:
+    """grafana.networks names the two dropdowns and their All values on every page (ADR-0010)."""
+    names = ("blue-net", "Red.Net_2")
+    args = ("-f", str(FULL_VALUES), "--set", f"grafana.networks={{{names[0]},{names[1]}}}")
+    rendered = dashboards(render(CHART, *args))
+    assert len(rendered) == len(list((GRAFANA / "dashboards").glob("*.json")))
+    for name, text in rendered.items():
+        assert not [t for t in NETWORK_TOKENS if t in text], name
+        variables = json.loads(text)["templating"]["list"]
+        assert [(v["label"], v["allValue"]) for v in variables] == [
+            (f"{names[0]} clusters", f"'__all__:{names[0]}'"),
+            (f"{names[1]} clusters", f"'__all__:{names[1]}'"),
+        ], name
+        assert f"m.network = '{names[1]}' OR m.other" in variables[1]["query"], name
+
+
+@pytest.mark.parametrize(
+    ("networks", "message"),
+    [
+        ("{net,net}", 'the two networks need different names, both are "net"'),
+        ("{net}", "minItems"),
+        ("{a,b,c}", "maxItems"),
+        ("{a,b'c}", "does not match pattern"),  # names go into SQL literals
+        ("{a,-b}", "does not match pattern"),
+    ],
+)
+def test_network_names_are_checked(networks: str, message: str) -> None:
+    """Exactly two distinct names that are safe in SQL and JSON."""
+    result = helm_template(CHART, "--set", f"grafana.networks={networks}")
+    assert result.returncode != 0
+    assert message in result.stderr
 
 
 def test_grafana_provisioning_is_opt_in(default_docs: list[dict[str, Any]]) -> None:

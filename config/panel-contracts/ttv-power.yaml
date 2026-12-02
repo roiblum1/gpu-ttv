@@ -1,0 +1,236 @@
+# Panel contracts for grafana/dashboards/ttv-power.json (schema: README.md in this folder).
+dashboard: ttv-power
+panels:
+- id: 1
+  title: Power now, by network
+  question: E15
+  status: built
+  audience: Senior managers
+  decision: How much GPU power each network draws right now.
+  definition: 'Per network, Σ watts / 1000 of each cluster''s latest reading when it is fresh: at or after
+    the start of the latest ok or partial engine scan, or within 15 minutes. Label: the network, GPUs
+    reporting, and clusters that should report (a reading or a cluster_networks row in the last 30 days)
+    but have no fresh reading.'
+  unit: kW
+  numerator: null
+  denominator: null
+  population: GPUs DCGM reports in the target clusters, by the engine's writing scans (gpu_power_samples).
+  window: now
+  filters: &id001
+  - net1
+  - net2
+  exclusions: null
+  query: grafana/dashboards/ttv-power.json#1
+  lineage:
+  - gpu_power_samples.observed_at
+  - gpu_power_samples.cluster
+  - gpu_power_samples.gpu_model
+  - gpu_power_samples.gpus
+  - gpu_power_samples.watts
+  - cluster_networks.network
+  - cluster_networks.updated_at
+  - scan_runs.started_at
+  freshness: Every writing scan (every 5 min, TTV_SCAN_INTERVAL_SECONDS).
+  baseline: null
+  direction: neutral
+  thresholds: null
+  uncertainty: Each reading is the average over one scan interval, not an instant.
+  missing_data: A network with no fresh reading shows 'No data' (never 0) and says how many clusters are
+    not reporting; before the first reading there are no rows ('No data').
+  value_kind: observed
+  gate: core
+  privileges: SELECT on gpu_power_samples, cluster_networks, scan_runs
+  cardinality: one value per network (≤ 3 with 'Network unknown')
+  drilldown: null
+  action: null
+  fixture: tests/test_dashboards_sql.py
+  expected: network1 7.0 kW (12 GPUs), network2 3.2 kW (8 GPUs, 1 cluster not reporting), Network unknown
+    0.2 kW (2 GPUs).
+- id: 2
+  title: Average power in the period, by network
+  question: E15
+  status: built
+  audience: Senior managers
+  decision: How much GPU power each network drew on average over the period.
+  definition: 'Each (cluster, card) series averaged per hour, summed per network and hour, then averaged
+    over the hours with a reading, / 1000. Label: the GPUs reporting on average, and when readings start
+    if after the start of the range.'
+  unit: kW
+  numerator: null
+  denominator: null
+  population: GPUs DCGM reports in the target clusters, by the engine's writing scans (gpu_power_samples).
+  window: selected range
+  filters: *id001
+  exclusions: null
+  query: grafana/dashboards/ttv-power.json#2
+  lineage: &id002
+  - gpu_power_samples.observed_at
+  - gpu_power_samples.cluster
+  - gpu_power_samples.gpu_model
+  - gpu_power_samples.gpus
+  - gpu_power_samples.watts
+  - cluster_networks.network
+  freshness: Every writing scan (every 5 min, TTV_SCAN_INTERVAL_SECONDS).
+  baseline: null
+  direction: neutral
+  thresholds: null
+  uncertainty: Hours with no reading at all are left out, not counted as 0; a cluster that stops reporting
+    lowers its network's hourly total.
+  missing_data: No rows ('No data') when the range holds no reading.
+  value_kind: observed
+  gate: core
+  privileges: SELECT on gpu_power_samples, cluster_networks
+  cardinality: one value per network
+  drilldown: null
+  action: null
+  fixture: tests/test_dashboards_sql.py
+  expected: network1 7.0 kW over 12 GPUs; 20-40 h ago network2 7.2 kW over 16 GPUs.
+- id: 3
+  title: Total power over time, by network
+  question: E15
+  status: built
+  audience: Senior managers
+  decision: Whether a network's GPU power is rising or falling.
+  definition: Per time bucket (the panel interval, at least 15 minutes), each (cluster, card) series averaged
+    over the bucket, then summed per network, / 1000. A single missed scan therefore does not show as
+    a dip.
+  unit: kW
+  numerator: null
+  denominator: null
+  population: GPUs DCGM reports in the target clusters, by the engine's writing scans (gpu_power_samples).
+  window: selected range
+  filters: *id001
+  exclusions: null
+  query: grafana/dashboards/ttv-power.json#3
+  lineage: *id002
+  freshness: Every writing scan (every 5 min, TTV_SCAN_INTERVAL_SECONDS).
+  baseline: null
+  direction: neutral
+  thresholds: null
+  uncertainty: A cluster that stops reporting lowers its network's line; 'Power now' names such clusters.
+  missing_data: Gaps where no cluster of a network reported; no series before the first reading.
+  value_kind: observed
+  gate: core
+  privileges: SELECT on gpu_power_samples, cluster_networks
+  cardinality: one series per network
+  drilldown: null
+  action: null
+  fixture: tests/test_dashboards_sql.py
+  expected: network1 flat at 7.0 kW despite C1's missed scan; network2 7.2 then 3.2 kW once C3 stops.
+- id: 4
+  title: Average power per GPU, by card
+  question: E08
+  status: built
+  audience: Senior managers
+  decision: Which network works its GPUs of the same card harder, to decide who really needs more GPUs.
+  definition: 'Per card (DCGM modelName without ''NVIDIA '', ''(unknown)'' as ''Unknown model'') and network:
+    Σ watts / Σ gpus over the readings in the range. Every card and network pair is a row (NULL when the
+    network has no such card); groupingToMatrix turns networks into bars.'
+  unit: W per GPU
+  numerator: null
+  denominator: null
+  population: GPUs DCGM reports in the target clusters, by the engine's writing scans (gpu_power_samples).
+  window: selected range
+  filters: *id001
+  exclusions: null
+  query: grafana/dashboards/ttv-power.json#4
+  lineage: *id002
+  freshness: Every writing scan (every 5 min, TTV_SCAN_INTERVAL_SECONDS).
+  baseline: null
+  direction: neutral
+  thresholds: null
+  uncertainty: Includes GPUs with nothing running, so it is how hard the whole fleet of that card works.
+  missing_data: No bar for a card a network does not have; no rows ('No data') before the first reading.
+  value_kind: observed
+  gate: core
+  privileges: SELECT on gpu_power_samples, cluster_networks
+  cardinality: cards × networks
+  drilldown: null
+  action: Move GPUs of a card towards the network that works them harder.
+  fixture: tests/test_dashboards_sql.py
+  expected: 'B200: network1 700 W, network2 400 W; H100 80GB HBM3: 350 W, 500 W; Unknown model: 100 W
+    (Network unknown).'
+- id: 5
+  title: 'How hard the cards work: share of rated power, by card'
+  question: E08
+  status: built
+  audience: Senior managers
+  decision: How busy each network's cards are, compared on the same scale.
+  definition: 'Per card and network: 100 × Σ rated_draw / Σ rated_watts over the readings in the range;
+    NULL when no GPU of the pair has a known rated power.'
+  unit: percent
+  numerator: null
+  denominator: null
+  population: GPUs DCGM reports in the target clusters, by the engine's writing scans (gpu_power_samples).
+  window: selected range
+  filters: *id001
+  exclusions: null
+  query: grafana/dashboards/ttv-power.json#5
+  lineage:
+  - gpu_power_samples.observed_at
+  - gpu_power_samples.cluster
+  - gpu_power_samples.gpu_model
+  - gpu_power_samples.gpus
+  - gpu_power_samples.watts
+  - cluster_networks.network
+  - gpu_power_samples.rated_draw
+  - gpu_power_samples.rated_watts
+  freshness: Every writing scan (every 5 min, TTV_SCAN_INTERVAL_SECONDS).
+  baseline: null
+  direction: neutral
+  thresholds: null
+  uncertainty: Rated power is the DCGM power limit, else the policy's rating by model; GPUs with no rating
+    are left out of the share.
+  missing_data: No bar when nothing is rated (the table says 'No rating'), never 0%.
+  value_kind: observed
+  gate: core
+  privileges: SELECT on gpu_power_samples, cluster_networks
+  cardinality: cards × networks
+  drilldown: null
+  action: null
+  fixture: tests/test_dashboards_sql.py
+  expected: 'B200: network1 70%, network2 40%; H100 80GB HBM3: 50%, 71%; Unknown model: no bar.'
+- id: 6
+  title: Cards by network
+  question: E08
+  status: built
+  audience: Senior managers
+  decision: The numbers behind the bars, per network and card.
+  definition: 'One row per network and card seen in the range or reporting now: GPUs reporting now and
+    power now (fresh latest readings, as #1), average watts per GPU (#4) and share of rated power (#5)
+    over the range.'
+  unit: GPUs, W per GPU, percent, kW
+  numerator: null
+  denominator: null
+  population: GPUs DCGM reports in the target clusters, by the engine's writing scans (gpu_power_samples).
+  window: selected range and now
+  filters: *id001
+  exclusions: null
+  query: grafana/dashboards/ttv-power.json#6
+  lineage:
+  - gpu_power_samples.observed_at
+  - gpu_power_samples.cluster
+  - gpu_power_samples.gpu_model
+  - gpu_power_samples.gpus
+  - gpu_power_samples.watts
+  - cluster_networks.network
+  - gpu_power_samples.rated_draw
+  - gpu_power_samples.rated_watts
+  - scan_runs.started_at
+  freshness: Every writing scan (every 5 min, TTV_SCAN_INTERVAL_SECONDS).
+  baseline: null
+  direction: neutral
+  thresholds: null
+  uncertainty: 'As #1, #4 and #5.'
+  missing_data: '''No rating'' when no GPU of the row has a rated power; ''No data'' when nothing fresh
+    is reported now; no rows before the first reading.'
+  value_kind: observed
+  gate: core
+  privileges: SELECT on gpu_power_samples, cluster_networks, scan_runs
+  cardinality: one row per network and card
+  drilldown: null
+  action: null
+  fixture: tests/test_dashboards_sql.py
+  expected: network1 B200 8/700 W/70%/5.6 kW, H100 80GB HBM3 4/350 W/50%/1.4 kW; network2 B200 8/400 W/40%/3.2
+    kW, H100 80GB HBM3 No data/500 W/71%/No data; Network unknown, Unknown model 2/100 W/No rating/0.2
+    kW.

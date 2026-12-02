@@ -6,7 +6,7 @@ import asyncio
 import dataclasses
 import time
 from collections import Counter, defaultdict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Protocol
@@ -33,8 +33,17 @@ from ttv.models import (
     SourceStatus,
     ThanosSnapshot,
 )
+from ttv.networks import (
+    ClusterPower,
+    PowerRow,
+    attribute_gpus,
+    cluster_network,
+    power_rows,
+    site_networks,
+)
 from ttv.pricing.catalog import canonical_gpu_model
 from ttv.pricing.importer import PresentPricing
+from ttv.scan_log import power_lines, waste_lines, workload_lines
 from ttv.sources.http import SourceError
 from ttv.sources.pod_metrics import MetricsTarget, PodMetricsRead
 from ttv.sources.serverscan import ServerScanError, ServerScanFetch
@@ -185,6 +194,8 @@ class Engine:
         clusters: Sequence[ClusterSources] = (),
         cluster_timeout: float = 120.0,
         pricing: PresentPricing | None = None,
+        power_history: timedelta = timedelta(days=400),
+        scan_log: bool = True,
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         """
@@ -201,6 +212,9 @@ class Engine:
             clusters (Sequence[ClusterSources]): Observed target clusters.
             cluster_timeout (float): Deadline for each cluster source read, in seconds.
             pricing (PresentPricing | None): Present-day snapshot; None prices nothing.
+            power_history (timedelta): How long GPU power readings are kept (ADR-0010).
+            scan_log (bool): Log each workload, power per network and waste per network every
+                scan (ADR-0011).
             clock (Callable[[], datetime]): Time source (tests inject one).
         """
         self.policy = policy
@@ -214,6 +228,9 @@ class Engine:
         self.clusters = list(clusters)
         self.cluster_timeout = cluster_timeout
         self.pricing = pricing
+        self.power_history = power_history
+        self.scan_log = scan_log
+        self._fresh_thanos: dict[str, ThanosSnapshot] = {}
         self.last_fetch: ServerScanFetch | None = None
         self.last_report: ScanReport | None = None
         self._failed: dict[str, int] = defaultdict(int)
@@ -301,6 +318,12 @@ class Engine:
             known_assets=set(state.last_observed),
             vanished=vanished,
         )
+        workloads = _workload_rows(decisions)
+        found, power = self._networks_and_power(now)
+        known = (await store.load_cluster_networks() if store else {}) | {
+            c: n for c, (n, _) in found.items()
+        }
+        sites = site_networks(servers.values(), known)
         if store and not self.dry_run:
             gpu_ids = {a for a, d in decisions.items() if d.buckets}
             await store.apply(
@@ -316,8 +339,13 @@ class Engine:
                 resolve_missing_conflicts=fresh_complete,
                 now=now,
                 gpu_aliases=_aliases(decisions),
-                workloads=_workload_rows(decisions),
+                workloads=workloads,
             )
+            await self._record_networks(
+                store, now, found, sites if fresh_complete else None, power, known
+            )
+        if self.scan_log:
+            self._log_scan(scan_id, workloads, decisions, servers, known, sites, power)
 
         coverage["cluster_sources_failed"] = sum(
             1 for e in errors if e.startswith(("kube:", "thanos:"))
@@ -410,6 +438,7 @@ class Engine:
         Returns:
             dict[str, ClusterView]: One view per observed cluster.
         """
+        self._fresh_thanos = {}
         jobs = [self._read(f"kube:{c.conn.name}", c.kube.fetch(now)) for c in self.clusters]
         jobs += [self._read(f"thanos:{c.conn.name}", c.thanos.fetch(now)) for c in self.clusters]
         results = await asyncio.gather(*jobs)
@@ -424,6 +453,7 @@ class Engine:
                 c.last_kube = kube
             if isinstance(thanos, ThanosSnapshot):
                 c.last_thanos = thanos
+                self._fresh_thanos[c.conn.name] = thanos
             failed = 0
             for name, err in (
                 (f"kube:{c.conn.name}", kube_err),
@@ -458,6 +488,105 @@ class Engine:
                 demand=demand,
             )
         return views
+
+    def _networks_and_power(
+        self, now: datetime
+    ) -> tuple[dict[str, tuple[str, str]], list[PowerRow]]:
+        """
+        This scan's cluster networks and GPU power rows, from fresh Thanos reads only (ADR-0010).
+
+        Args:
+            now (datetime): Scan time.
+
+        Returns:
+            tuple[dict[str, tuple[str, str]], list[PowerRow]]: Cluster → `(network, source)`
+                where one is known now, and the power rows.
+        """
+        inputs = [
+            ClusterPower(
+                c.conn.name,
+                snapshot,
+                frozenset(clean_hostname(n.name) or n.name for n in c.last_kube.nodes)
+                if c.last_kube
+                else None,
+            )
+            for c in self.clusters
+            if (snapshot := self._fresh_thanos.get(c.conn.name)) is not None
+        ]
+        gpus = attribute_gpus(inputs)
+        networks: dict[str, tuple[str, str]] = {}
+        for c in self.clusters:
+            found = cluster_network(c.conn.network, gpus.get(c.conn.name, {}).values())
+            if found:
+                networks[c.conn.name] = found
+        return networks, power_rows(now, gpus)
+
+    async def _record_networks(
+        self,
+        store: PostgresStore,
+        now: datetime,
+        networks: Mapping[str, tuple[str, str]],
+        sites: Mapping[str, str] | None,
+        power: Sequence[PowerRow],
+        known: Mapping[str, str],
+    ) -> None:
+        """
+        Write cluster and site networks and GPU power readings (writing scans only, ADR-0010).
+
+        Args:
+            store (PostgresStore): The database.
+            now (datetime): Scan time.
+            networks (Mapping[str, tuple[str, str]]): Cluster → `(network, source)` found now.
+            sites (Mapping[str, str] | None): Site networks; None (an incomplete server-scan
+                listing) keeps the recorded ones.
+            power (Sequence[PowerRow]): This scan's power rows.
+            known (Mapping[str, str]): Every cluster's network, recorded or found now.
+        """
+        await store.record_networks_and_power(
+            clusters=networks,
+            sites=sites,
+            power=power,
+            prune_before=now - self.power_history,
+            now=now,
+        )
+        log.info(
+            "networks",
+            clusters={c: n for c, (n, _) in sorted(networks.items())},
+            unknown=sorted(c.conn.name for c in self.clusters if c.conn.name not in known),
+            sites=len(sites) if sites is not None else None,
+            power_rows=len(power),
+        )
+
+    def _log_scan(
+        self,
+        scan_id: int,
+        workloads: Sequence[WorkloadRow],
+        decisions: Mapping[str, Decision],
+        servers: Mapping[str, ServerScanServer],
+        networks: Mapping[str, str],
+        sites: Mapping[str, str],
+        power: Sequence[PowerRow],
+    ) -> None:
+        """
+        Log each workload's requests and GPU use, power per network and card, and waste per network.
+
+        Written every scan, dry run included, for log forwarding (ADR-0011).
+
+        Args:
+            scan_id (int): This scan.
+            workloads (Sequence[WorkloadRow]): This scan's workloads.
+            decisions (Mapping[str, Decision]): This scan's decisions by asset id.
+            servers (Mapping[str, ServerScanServer]): Their server-scan records.
+            networks (Mapping[str, str]): Cluster → network.
+            sites (Mapping[str, str]): Site → network.
+            power (Sequence[PowerRow]): This scan's power rows.
+        """
+        for line in workload_lines(workloads, networks):
+            log.info("scan.workload", scan_id=scan_id, **line)
+        for line in power_lines(power, networks):
+            log.info("scan.power", scan_id=scan_id, **line)
+        for line in waste_lines(decisions, servers, networks, sites):
+            log.info("scan.waste", scan_id=scan_id, **line)
 
     def _serving_pods(self, c: ClusterSources) -> tuple[list[ClusterPod], list[ClusterPod]]:
         """

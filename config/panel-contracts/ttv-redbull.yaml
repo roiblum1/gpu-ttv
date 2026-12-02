@@ -15,7 +15,8 @@ panels:
   population: Every GPU server server-scan lists (the only inventory source, ADR-0008).
   window: now
   filters:
-  - cluster
+  - net1
+  - net2
   exclusions: null
   query: grafana/dashboards/ttv-redbull.json#1
   lineage:
@@ -24,17 +25,20 @@ panels:
   - capacity_intervals.gpus
   - capacity_intervals.cluster
   - capacity_intervals.evidence
+  - cluster_networks.network
+  - site_networks.network
+  - assets.site
   freshness: Latest engine scan (every 5 min); 'Data as of' on the summary page.
   baseline: null
   direction: lower_is_better
   thresholds: null
   uncertainty: null
-  missing_data: Before the first scan, or for a cluster filter that matches no GPU, the value is empty
-    ('no data yet'), never 0. After that an empty team is a real 0. GPUs with no data (UNKNOWN) are never
-    counted as wasted; their count is in the label.
+  missing_data: Before the first scan, or for a network or cluster selection that matches no GPU, the
+    value is empty ('no data yet'), never 0. After that an empty team is a real 0. GPUs with no data (UNKNOWN)
+    are never counted as wasted; their count is in the label.
   value_kind: observed
   gate: core
-  privileges: SELECT on capacity_intervals
+  privileges: SELECT on capacity_intervals, cluster_networks, site_networks, assets
   cardinality: 1 value
   drilldown: null
   action: null
@@ -54,7 +58,8 @@ panels:
   population: Every GPU server server-scan lists (the only inventory source, ADR-0008).
   window: selected range
   filters:
-  - cluster
+  - net1
+  - net2
   exclusions: null
   query: grafana/dashboards/ttv-redbull.json#2
   lineage:
@@ -63,17 +68,20 @@ panels:
   - capacity_intervals.gpus
   - capacity_intervals.cluster
   - capacity_intervals.evidence
+  - cluster_networks.network
+  - site_networks.network
+  - assets.site
   freshness: Latest engine scan (every 5 min); 'Data as of' on the summary page.
   baseline: null
   direction: lower_is_better
   thresholds: null
   uncertainty: '''at least'' when the range starts before the first scan.'
-  missing_data: 'Empty (''no data yet'') when no interval in the cluster scope overlaps the range. When
-    the range starts before the first ok or partial engine scan, the label says ''at least'' (a lower
-    bound: time before observation is unknown, never zero).'
+  missing_data: 'Empty (''no data yet'') when no interval in the selected networks and clusters overlaps
+    the range. When the range starts before the first ok or partial engine scan, the label says ''at least''
+    (a lower bound: time before observation is unknown, never zero).'
   value_kind: observed
   gate: core
-  privileges: SELECT on capacity_intervals
+  privileges: SELECT on capacity_intervals, cluster_networks, site_networks, assets
   cardinality: 1 value
   drilldown: null
   action: null
@@ -94,7 +102,8 @@ panels:
   population: Every GPU server server-scan lists (the only inventory source, ADR-0008).
   window: now
   filters:
-  - cluster
+  - net1
+  - net2
   exclusions: null
   query: grafana/dashboards/ttv-redbull.json#3
   lineage:
@@ -104,15 +113,19 @@ panels:
   - capacity_intervals.cluster
   - capacity_intervals.evidence
   - capacity_intervals.reason_code
+  - cluster_networks.network
+  - site_networks.network
+  - assets.site
   freshness: Latest engine scan (every 5 min); 'Data as of' on the summary page.
   baseline: null
   direction: lower_is_better
   thresholds: null
   uncertainty: null
-  missing_data: No rows (no data yet) before the first scan or for a cluster filter with no GPUs.
+  missing_data: No rows (no data yet) before the first scan or for a network or cluster selection with
+    no GPUs.
   value_kind: observed
   gate: core
-  privileges: SELECT on capacity_intervals
+  privileges: SELECT on capacity_intervals, cluster_networks, site_networks, assets
   cardinality: 6 rows
   drilldown: null
   action: null
@@ -131,7 +144,8 @@ panels:
   population: Every GPU server server-scan lists (the only inventory source, ADR-0008).
   window: selected range
   filters:
-  - cluster
+  - net1
+  - net2
   exclusions: null
   query: grafana/dashboards/ttv-redbull.json#4
   lineage:
@@ -141,6 +155,9 @@ panels:
   - capacity_intervals.cluster
   - capacity_intervals.evidence
   - capacity_intervals.reason_code
+  - cluster_networks.network
+  - site_networks.network
+  - assets.site
   freshness: Latest engine scan (every 5 min); 'Data as of' on the summary page.
   baseline: null
   direction: lower_is_better
@@ -149,7 +166,7 @@ panels:
   missing_data: Nothing before the first ok or partial engine scan.
   value_kind: observed
   gate: core
-  privileges: SELECT on capacity_intervals
+  privileges: SELECT on capacity_intervals, cluster_networks, site_networks, assets
   cardinality: 6 series
   drilldown: null
   action: null
@@ -169,7 +186,8 @@ panels:
   population: Every GPU server server-scan lists (the only inventory source, ADR-0008).
   window: selected range
   filters:
-  - cluster
+  - net1
+  - net2
   exclusions: null
   query: grafana/dashboards/ttv-redbull.json#6
   lineage:
@@ -182,6 +200,9 @@ panels:
   - pricing_rates.per_gpu_hour_usd
   - pricing_selection.snapshot_id
   - pricing_snapshots.publication_date
+  - cluster_networks.network
+  - site_networks.network
+  - assets.site
   freshness: Latest engine scan (every 5 min); 'Data as of' on the summary page.
   baseline: null
   direction: lower_is_better
@@ -194,7 +215,8 @@ panels:
     a real 0.'
   value_kind: benchmark
   gate: core
-  privileges: SELECT on capacity_intervals, gpu_model_aliases, pricing_rates, pricing_selection, pricing_snapshots
+  privileges: SELECT on capacity_intervals, gpu_model_aliases, pricing_rates, pricing_selection, pricing_snapshots,
+    cluster_networks, site_networks, assets
   cardinality: 1 value
   drilldown: null
   action: null
@@ -215,7 +237,8 @@ panels:
   population: Every GPU server server-scan lists (the only inventory source, ADR-0008).
   window: now
   filters:
-  - cluster
+  - net1
+  - net2
   exclusions: null
   query: grafana/dashboards/ttv-redbull.json#7
   lineage:
@@ -226,15 +249,19 @@ panels:
   - capacity_intervals.evidence
   - capacity_intervals.gpu_model
   - gpu_model_aliases.canonical
+  - cluster_networks.network
+  - site_networks.network
+  - assets.site
   freshness: Latest engine scan (every 5 min); 'Data as of' on the summary page.
   baseline: null
   direction: lower_is_better
   thresholds: null
   uncertainty: null
-  missing_data: No rows (no data yet) before the first scan or for a cluster filter with no GPUs.
+  missing_data: No rows (no data yet) before the first scan or for a network or cluster selection with
+    no GPUs.
   value_kind: observed
   gate: core
-  privileges: SELECT on capacity_intervals, gpu_model_aliases
+  privileges: SELECT on capacity_intervals, gpu_model_aliases, cluster_networks, site_networks, assets
   cardinality: one bar per GPU model
   drilldown: null
   action: null
@@ -248,14 +275,16 @@ panels:
   decision: Which servers to fix first.
   definition: 'One row per server and stage episode with open IDLE intervals of stage PROVISIONING: server
     name, cluster, GPUs, reasons in plain words, time since the stage began and GPUs × hours since then;
-    biggest GPUs × time first.'
+    biggest GPUs × time first. Network: ttv_network of the row''s cluster, else of the server''s site
+    when it is not in a cluster yet; ''Unknown'' when neither is known (ADR-0010).'
   unit: GPUs
   numerator: null
   denominator: null
   population: Every GPU server server-scan lists (the only inventory source, ADR-0008).
   window: now
   filters:
-  - cluster
+  - net1
+  - net2
   exclusions: null
   query: grafana/dashboards/ttv-redbull.json#5
   lineage:
@@ -272,6 +301,9 @@ panels:
   - pricing_rates.per_gpu_hour_usd
   - pricing_selection.snapshot_id
   - pricing_snapshots.publication_date
+  - cluster_networks.network
+  - site_networks.network
+  - assets.site
   freshness: Latest engine scan (every 5 min); 'Data as of' on the summary page.
   baseline: null
   direction: lower_is_better
@@ -286,10 +318,10 @@ panels:
   value_kind: observed
   gate: core
   privileges: SELECT on capacity_intervals, assets, gpu_model_aliases, pricing_rates, pricing_selection,
-    pricing_snapshots
+    pricing_snapshots, cluster_networks, site_networks
   cardinality: one row per server
   drilldown: null
   action: Ask Redbull to clear the top rows.
   fixture: tests/test_dashboards_sql.py
-  expected: gpu-new-03 (B300 288GB, ≥ 10 days ago, ≥ 1,920, ≥ $19,200), gpu-hw-04 (H100 80GB, 1 day ago,
-    192, $1,920).
+  expected: 'gpu-new-03 (B300 288GB, ≥ 10 days ago, ≥ 1,920, ≥ $19,200), gpu-hw-04 (H100 80GB, 1 day ago,
+    192, $1,920). Network: network1 for both (gpu-new-03 from its site).'

@@ -414,6 +414,10 @@ class ClusterConnection(BaseModel):
         dcgm_pod_label (str): DCGM label holding the workload pod (D3).
         dcgm_namespace_label (str): DCGM label holding the workload namespace (D3).
         dcgm_model_label (str): DCGM label holding the GPU model name (power ratings).
+        network (str | None): The cluster's network (ADR-0010); None reads it from
+            `network_label` on the cluster's DCGM series.
+        network_label (str): Metric label holding the network, e.g. an external label added
+            where metrics are forwarded between networks.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -433,6 +437,8 @@ class ClusterConnection(BaseModel):
     dcgm_pod_label: str = "exported_pod"
     dcgm_namespace_label: str = "exported_namespace"
     dcgm_model_label: str = "modelName"
+    network: str | None = Field(default=None, min_length=1, max_length=63)
+    network_label: str = "network"
 
     @model_validator(mode="after")
     def _one_thanos_trust(self) -> ClusterConnection:
@@ -522,6 +528,8 @@ class Settings(BaseSettings):
     `TTV_DRY_RUN=false` is set after the dry-run review (AGENT.md §20.6).
     `pricing_dir` holds snapshot files imported at startup; `pricing_snapshot` pins the
     present-day snapshot id (unset: the latest published), which is also the rollback (ADR-0003).
+    `power_history` is how long the per-scan GPU power readings are kept (ADR-0010);
+    `scan_log` logs each workload, power and waste per network every scan (ADR-0011).
     """
 
     model_config = SettingsConfigDict(env_prefix="TTV_", env_file=".env", extra="ignore")
@@ -537,6 +545,8 @@ class Settings(BaseSettings):
     dry_run: bool = True
     http_timeout_seconds: float = 30.0
     scan_interval_seconds: int = Field(default=300, ge=30)
+    power_history: timedelta = timedelta(days=400)
+    scan_log: bool = True
     detail_ttl: timedelta = timedelta(hours=6)
     detail_max_per_scan: int = Field(default=1000, ge=1)
     detail_concurrency: int = Field(default=8, ge=1, le=64)
@@ -561,7 +571,7 @@ class Settings(BaseSettings):
         """
         return None if isinstance(value, str) and not value.strip() else value
 
-    @field_validator("detail_ttl", "tombstone_after", mode="before")
+    @field_validator("detail_ttl", "tombstone_after", "power_history", mode="before")
     @classmethod
     def _parse_durations(cls, value: Any) -> Any:
         """

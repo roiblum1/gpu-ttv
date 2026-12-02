@@ -37,7 +37,9 @@ NOW = datetime(2026, 10, 30, 22, 0, tzinfo=UTC)
 NOW_PARAM = "1793397600.000"
 TOKEN = "synthetic-token-7f3a-never-log-me"
 
-Q_GPUS = "group by (Hostname, UUID) (DCGM_FI_DEV_POWER_USAGE)"
+Q_GPUS = (
+    "max by (Hostname, UUID, modelName, network) (avg_over_time(DCGM_FI_DEV_POWER_USAGE[300s]))"
+)
 Q_XID = "max by (Hostname, UUID) (DCGM_FI_DEV_XID_ERRORS) != 0"
 Q_PROF = (
     "max by (exported_namespace, exported_pod) "
@@ -264,6 +266,43 @@ async def test_power_is_a_share_of_rated_power_per_pod_and_for_gpus_with_no_pod(
     assert snapshot.free_gpu_power_by_node == {"gpu-a": (0.5, pytest.approx(60 / 700))}
 
 
+async def test_present_power_per_gpu_carries_model_network_and_rating(
+    policy: Policy, tmp_path: Path
+) -> None:
+    """ADR-0010: one reading per GPU; a bad value keeps the GPU counted but without power."""
+
+    def gpu(i: int, model: str = "NVIDIA B200", network: str = "network2") -> dict[str, str]:
+        labels = {"Hostname": "gpu-a.example.internal", "UUID": f"GPU-{i}", "modelName": model}
+        return labels | ({"network": network} if network else {})
+
+    fake = FakeThanos(
+        {
+            Q_GPUS: vector(
+                (gpu(0), 700.0),
+                (gpu(1, network=""), 120.0),
+                (gpu(2, model="Some Future GPU"), 300.0),
+                (gpu(3), 9000.0),
+                (gpu(3, network=""), 40.0),
+            ),
+            Q_POWER_LIMIT: vector(({"Hostname": "gpu-a.example.internal", "UUID": "GPU-1"}, 750.0)),
+        }
+    )
+    async with make_source(fake, make_conn(tmp_path), policy) as source:
+        snapshot = await source.fetch(NOW)
+    assert snapshot.gpu_uuids_by_node == {
+        "gpu-a.example.internal": frozenset({"GPU-0", "GPU-1", "GPU-2", "GPU-3"})
+    }
+    now = snapshot.gpu_power_now
+    assert (now["GPU-0"].watts, now["GPU-0"].rated_watts, now["GPU-0"].network) == (
+        700.0,
+        1000.0,
+        "network2",
+    )
+    assert (now["GPU-1"].rated_watts, now["GPU-1"].network) == (750.0, "")
+    assert (now["GPU-2"].watts, now["GPU-2"].rated_watts) == (300.0, None)
+    assert (now["GPU-3"].watts, now["GPU-3"].network) == (40.0, "")
+
+
 async def test_labels_and_window_come_from_config(tmp_path: Path) -> None:
     conn = make_conn(
         tmp_path,
@@ -282,7 +321,8 @@ async def test_labels_and_window_come_from_config(tmp_path: Path) -> None:
     async with source:
         await source.fetch(NOW)
     assert fake.queries() == [
-        "group by (node, gpu_uuid) (DCGM_FI_DEV_POWER_USAGE)",
+        "max by (node, gpu_uuid, modelName, network)"
+        " (avg_over_time(DCGM_FI_DEV_POWER_USAGE[300s]))",
         "max by (node, gpu_uuid) (DCGM_FI_DEV_XID_ERRORS) != 0",
         'max by (namespace, pod) (max_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{pod!=""}[5400s]))',
         'max by (namespace, pod) (max_over_time(DCGM_FI_DEV_GPU_UTIL{pod!=""}[5400s])) / 100',
@@ -493,6 +533,7 @@ async def test_naive_now_is_refused(policy: Policy, tmp_path: Path) -> None:
         ({}, {"activity_window": timedelta(0)}),
         ({}, {"timeout_seconds": 0}),
         ({"thanos_insecure_skip_tls_verify": True, "thanos_ca_bundle": "/etc/pki/ttv/ca.pem"}, {}),
+        ({"network_label": "prom-network"}, {}),
     ],
 )
 def test_invalid_configuration_is_refused(

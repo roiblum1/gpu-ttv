@@ -25,3 +25,9 @@ clusters:
     # dcgm_uuid_label: UUID                # D2
     # dcgm_pod_label: exported_pod         # D3
     # dcgm_namespace_label: exported_namespace
+    # dcgm_model_label: modelName
+    # Network of this cluster (ADR-0010): set it, or leave it out to read it from network_label on the
+    # cluster's DCGM series (e.g. the label added where metrics are forwarded between networks). It must
+    # equal one of the chart's grafana.networks names, or the dashboards show the cluster's network as unknown.
+    # network: network1
+    # network_label: network

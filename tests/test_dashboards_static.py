@@ -1,5 +1,6 @@
 """
-Static checks of the managers' pages (ADR-0009): six pages, plain words, AWS price only, links.
+Static checks of the managers' pages (ADR-0009, ADR-0010): seven pages, plain words, AWS price only,
+links, and the two network dropdowns.
 
 No database. The SQL itself runs in `tests/test_dashboards_sql.py`.
 """
@@ -14,12 +15,13 @@ from typing import Any
 
 import pytest
 
-from grafana_sql import iter_panels, panel_queries, variable_queries
+from grafana_sql import NETWORK_TOKENS, iter_panels, panel_queries, variable_queries
 
 ROOT = Path(__file__).resolve().parents[1]
 DASHBOARD_DIR = ROOT / "grafana" / "dashboards"
 DASHBOARDS = {p.stem: json.loads(p.read_text()) for p in sorted(DASHBOARD_DIR.glob("*.json"))}
-UIDS = ("ttv-home", "ttv-samurai", "ttv-redbull", "ttv-popai", "ttv-apply", "ttv-ml")
+WASTE_PAGES = ("ttv-home", "ttv-samurai", "ttv-redbull", "ttv-popai", "ttv-apply", "ttv-ml")
+UIDS = (*WASTE_PAGES, "ttv-power")
 TITLES = {
     "ttv-home": "GPU waste: summary",
     "ttv-samurai": "GPU waste: Samurai",
@@ -27,6 +29,7 @@ TITLES = {
     "ttv-popai": "GPU waste: POPAI",
     "ttv-apply": "GPU waste: Apply",
     "ttv-ml": "GPU waste: Machine Learning",
+    "ttv-power": "GPU power: networks compared",
 }
 # Every code the ledger or workloads_now can hold; none may reach a viewer (ADR-0009).
 CODES = (
@@ -135,8 +138,8 @@ def _urls(dashboard: dict[str, Any]) -> list[str]:
     return urls
 
 
-def test_exactly_the_six_pages() -> None:
-    """The six pages of ADR-0009 and nothing else; titles as the user asked."""
+def test_exactly_the_seven_pages() -> None:
+    """The six pages of ADR-0009 and the power page of ADR-0010; titles as the user asked."""
     assert sorted(DASHBOARDS) == sorted(UIDS)
     assert {uid: d["title"] for uid, d in DASHBOARDS.items()} == TITLES
 
@@ -187,7 +190,7 @@ def test_money_comes_only_from_the_selected_aws_snapshot(uid: str) -> None:
     """Every rate is pricing_rates at pricing_selection, else the latest snapshot (ADR-0003)."""
     dashboard = DASHBOARDS[uid]
     money = _money_panels(dashboard)
-    assert money, "every page shows the AWS price of its waste"
+    assert bool(money) == (uid in WASTE_PAGES), "every waste page, and only those, shows money"
     for panel in iter_panels(dashboard):
         sql, where = _sql(panel), f"#{panel.get('id')}"
         if panel in money:
@@ -241,7 +244,7 @@ def test_only_built_in_panels(uid: str) -> None:
 
 @by_page
 def test_links_resolve_to_existing_pages(uid: str) -> None:
-    """Every `/d/<uid>` link (links bar, tiles, data links) opens one of the six pages."""
+    """Every `/d/<uid>` link (links bar, tiles, data links) opens one of the seven pages."""
     dashboard = DASHBOARDS[uid]
     urls = _urls(dashboard)
     assert urls
@@ -261,18 +264,55 @@ def test_home_tiles_link_each_team_page_samurai_first() -> None:
     ]  # fmt: skip
     assert [p["title"] for p in tiles] == ["Samurai", "Redbull", "POPAI", "Apply",
                                           "Machine Learning"]  # fmt: skip
+    for tile in tiles:  # a tile opens its page with the same networks and time range
+        assert tile["fieldConfig"]["defaults"]["links"][0]["url"].endswith(
+            "?${__url_time_range}&${net1:queryparam}&${net2:queryparam}"
+        )
 
 
 @by_page
-def test_only_time_range_and_cluster_to_choose(uid: str) -> None:
-    """Nothing technical to set: one optional cluster filter and the time range (7 days)."""
+def test_only_time_range_and_the_network_dropdowns_to_choose(uid: str) -> None:
+    """Nothing technical to set: one cluster list per network and the time range (7 days)."""
     dashboard = DASHBOARDS[uid]
     variables = dashboard["templating"]["list"]
-    assert [(v["name"], v["includeAll"], v["multi"]) for v in variables] == [
-        ("cluster", True, True)
-    ]
+    assert [(v["name"], v["includeAll"], v["multi"], v["refresh"]) for v in variables] == [
+        ("net1", True, True, 1), ("net2", True, True, 1),
+    ]  # fmt: skip
+    for n, (var, token) in enumerate(zip(variables, NETWORK_TOKENS, strict=True), start=1):
+        assert var["label"] == f"{token} clusters"
+        assert var["allValue"] == f"'__all__:{token}'"  # inserted raw by Grafana, so quoted
+        assert var["query"] == var["definition"] and f"m.network = '{token}'" in var["query"]
+        assert var["current"]["value"] == ["$__all"], n
+        assert "None" in var["query"] and "'__none__'" in var["query"]
     assert dashboard["time"] == {"from": "now-7d", "to": "now"}
     assert dashboard["editable"] is False
+
+
+@by_page
+def test_network_names_only_in_the_dropdowns(uid: str) -> None:
+    """The chart's network placeholders appear only in the dropdowns' label, All value and query."""
+    dashboard = json.loads(json.dumps(DASHBOARDS[uid]))
+    for var in dashboard["templating"]["list"]:
+        for key in ("label", "allValue", "query", "definition"):
+            var.pop(key)
+    text = json.dumps(dashboard)
+    assert not [t for t in NETWORK_TOKENS if t in text]
+    assert not re.search(r"@@\w+@@", text)
+
+
+@by_page
+def test_every_panel_filters_by_the_network_dropdowns(uid: str) -> None:
+    """No cluster variable is left; every query that reads GPUs passes through ttv_in_scope."""
+    text = json.dumps(DASHBOARDS[uid])
+    assert "$cluster" not in text and "${cluster" not in text
+    for q in panel_queries(DASHBOARDS[uid]):
+        reads = re.search(r"\b(capacity_intervals|workloads_now|gpu_power_samples)\b", q.sql)
+        if reads:
+            assert "ttv_in_scope(" in q.sql, q.label
+        calls = re.findall(r"ttv_in_scope\(([^;]*?)\)(?:\)|\s|$)", q.sql)
+        assert len(calls) == q.sql.count("ttv_in_scope("), q.label
+        for call in calls:
+            assert call.endswith(", ARRAY[$net1, $net2]::text[]"), (q.label, call)
 
 
 @by_page

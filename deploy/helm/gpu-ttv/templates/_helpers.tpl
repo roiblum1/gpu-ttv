@@ -112,6 +112,10 @@ app.kubernetes.io/component: {{ .component }}
 {{- if hasKey .Values "collector" -}}
 {{- fail "collector: the collector was removed in chart 0.2.0 (ADR-0008); delete this section from your values" -}}
 {{- end -}}
+{{- $nets := .Values.grafana.networks -}}
+{{- if eq (index $nets 0) (index $nets 1) -}}
+{{- fail (printf "grafana.networks: the two networks need different names, both are %q (ADR-0010)" (index $nets 0)) -}}
+{{- end -}}
 {{- end -}}
 
 {{/* Restart the engine when a file it reads only at startup changes. */}}

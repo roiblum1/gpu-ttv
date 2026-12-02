@@ -1,16 +1,16 @@
 """
-Run every query of the six managers' pages against a migrated, seeded Postgres, as Grafana sends it.
+Run every query of the managers' pages against a migrated, seeded Postgres, as Grafana sends it.
 
-Needs `TTV_TEST_DSN` (a throwaway database: the schema is dropped); skipped otherwise. Macros and
-variables are substituted by `tests/grafana_sql.py`. The fixture is synthetic: rows for every team,
-in repair, no data, a stage that began before observation, closed intervals inside the period, a
-renamed team, a reason from before ADR-0009, and `workloads_now` rows with complete and incomplete
-windows. Every number asserted below is worked out in the fixture's comments.
+Needs `TTV_TEST_DSN` (a throwaway database: the schema is dropped); skipped otherwise. Macros,
+variables and the chart's network names are substituted by `tests/grafana_sql.py`. The fixture is
+synthetic: rows for every team, in repair, no data, a stage that began before observation, closed
+intervals inside the period, a renamed team, a reason from before ADR-0009, `workloads_now` rows
+with complete and incomplete windows, two networks plus rows whose network is unknown (ADR-0010),
+and GPU power readings. Every number asserted below is worked out in the fixture's comments.
 """
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -26,10 +26,12 @@ from psycopg.types.json import Jsonb
 
 from conftest import DSN, MIGRATIONS
 from grafana_sql import (
+    DEFAULT_NETWORKS,
     PanelQuery,
     QueryContext,
     dashboard_variables,
     leftover_placeholders,
+    load_dashboard,
     panel_queries,
     render,
     time_range,
@@ -40,13 +42,17 @@ from test_dashboards_static import RAW_CODE
 pytestmark = pytest.mark.skipif(not DSN, reason="TTV_TEST_DSN not set")
 
 ROOT = Path(__file__).resolve().parents[1]
-DASHBOARDS = {
-    p.stem: json.loads(p.read_text()) for p in sorted(ROOT.glob("grafana/dashboards/*.json"))
-}
+DASHBOARDS = {p.stem: load_dashboard(p) for p in sorted(ROOT.glob("grafana/dashboards/*.json"))}
 QUERIES = [q for d in DASHBOARDS.values() for q in panel_queries(d)]
 VARIABLE_QUERIES = [q for d in DASHBOARDS.values() for q in variable_queries(d)]
 
 C1, C2 = "ocp4-prod-gpu-site1", "ocp4-prod-gpu-site2"
+# C3: network2, its power readings stop 2 h ago; LAB: power readings, no known network.
+C3, LAB = "ocp4-prod-gpu-site3", "ocp4-lab"
+N1, N2 = DEFAULT_NETWORKS
+NONE = "__none__"
+# Values of the two network dropdowns (`net1`, `net2`); a dropdown left out is All.
+Scope = Mapping[str, str | Sequence[str]]
 # Raw model -> canonical name and synthetic AWS rate in the selected snapshot (None = unpriced).
 H100, H200, B200, B300 = (
     "NVIDIA H100 80GB HBM3", "NVIDIA H200 141GB HBM3e", "NVIDIA B200", "NVIDIA B300 SXM6 AC",
@@ -172,7 +178,8 @@ def _seed(conn: Conn) -> Seed:
     4), in repair 8, no data 20, not measured 8, excluded 2: 114 in all. Wasted GPU-hours over
     the default 7 days: Samurai 420, Redbull 984, POPAI 96, Apply 212, Machine Learning 96. At
     the synthetic rates ($10 per GPU-hour, $1 for the L4, A16 unpriced): $4,200, $9,624, no
-    price, $2,120 and $960. Each interval carries its server's GPU model.
+    price, $2,120 and $960. Each interval carries its server's GPU model. Networks
+    (`_seed_networks`): network1 holds 52 open GPUs, network2 48, and 14 have no known network.
 
     Args:
         conn (Conn): Connection to a freshly migrated database.
@@ -265,6 +272,8 @@ def _seed(conn: Conn) -> Seed:
     )
     _seed_workloads(conn, now)
     _seed_pricing(conn, now)
+    _seed_networks(conn, now)
+    _seed_power(conn, now)
     for started, status in ((now - 200 * H, "partial"), (now - 10 * M, "ok"),
                             (now - 2 * M, "dry_run")):  # fmt: skip
         conn.execute(
@@ -314,6 +323,93 @@ def _seed_pricing(conn: Conn, now: datetime) -> None:
         " VALUES (%s, %s, 'TTV_PRICING_SNAPSHOT')",
         (SELECTED, now - D),
     )
+
+
+def _seed_networks(conn: Conn, now: datetime) -> None:
+    """
+    Put C1 in network1, C2 and C3 in network2; servers not in a cluster get their site's network.
+
+    network1: C1 (44 open GPUs) and gpu-new-03, not in a cluster, at site1 (8): 52. network2: C2
+    (40) and gpu-repair-12 at site2 (8): 48. No known network (14): ocp4-dev, gpu-stale-13 at a
+    site with servers in both networks, and lab-14 with no site. ocp4-old left the config 60 days
+    ago, so it is not expected to report power.
+
+    Args:
+        conn (Conn): Connection.
+        now (datetime): Seed time.
+    """
+    for cluster, network, source, updated in (
+        (C1, N1, "config", now - 10 * M), (C2, N2, "metrics", now - 10 * M),
+        (C3, N2, "config", now - 10 * M), ("ocp4-old", N1, "config", now - 60 * D),
+    ):  # fmt: skip
+        conn.execute(
+            "INSERT INTO cluster_networks (cluster, network, source, updated_at)"
+            " VALUES (%s, %s, %s, %s)",
+            (cluster, network, source, updated),
+        )
+    for site, network in (("site1", N1), ("site2", N2)):
+        conn.execute(
+            "INSERT INTO site_networks (site, network, updated_at) VALUES (%s, %s, %s)",
+            (site, network, now - 10 * M),
+        )
+    for name, site in (("gpu-new-03", "site1"), ("gpu-repair-12", "site2"),
+                       ("gpu-stale-13", "site9")):  # fmt: skip
+        conn.execute("UPDATE assets SET site = %s WHERE name = %s", (site, name))
+
+
+B200_DCGM, H100_DCGM = "NVIDIA B200", "NVIDIA H100 80GB HBM3"  # DCGM modelName as reported
+
+
+def _seed_power(conn: Conn, now: datetime) -> None:
+    """
+    Insert GPU power readings every 5 min for 48 h, the latest at the last writing scan (10 min).
+
+    network1 (C1): 8 B200 at 700 W each (rated 1,000 W: 70%) and 4 H100 at 350 W (rated 700 W:
+    50%), 7.0 kW; C1 missed the scan 30 h ago. network2: C2's 8 B200 at 400 W (40%), 3.2 kW, and
+    C3's 8 H100 at 500 W (71%), 4.0 kW, silent for the last 2 h. LAB: 2 GPUs with no model label
+    at 100 W and no known rating, in no known network.
+
+    Args:
+        conn (Conn): Connection.
+        now (datetime): Seed time.
+    """
+    series = ((C1, B200_DCGM, 8, 700.0, 1000.0), (C1, H100_DCGM, 4, 350.0, 700.0),
+              (C2, B200_DCGM, 8, 400.0, 1000.0), (C3, H100_DCGM, 8, 500.0, 700.0),
+              (LAB, "(unknown)", 2, 100.0, 0.0))  # fmt: skip
+    rows = []
+    for k in range(576):
+        at = now - 10 * M - k * 5 * M
+        for cluster, model, gpus, watts, rated in series:
+            if (cluster == C1 and k == 360) or (cluster == C3 and k < 24):
+                continue
+            rated_gpus = gpus if rated else 0
+            rows.append((at, cluster, model, gpus, gpus * watts, rated_gpus,
+                         rated_gpus * watts, rated_gpus * rated))  # fmt: skip
+    with conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO gpu_power_samples (observed_at, cluster, gpu_model, gpus, watts,"
+            " rated_gpus, rated_draw, rated_watts) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+            rows,
+        )
+
+
+def _only(*scopes: str) -> Scope:
+    """
+    Dropdown values that select exactly these `<network>/<cluster>` options, None in the rest.
+
+    Args:
+        *scopes (str): Option values; network2's go in its dropdown, the others in network1's.
+
+    Returns:
+        Scope: `net1` and `net2` values for `_panel`.
+    """
+    net2 = [s for s in scopes if s.startswith(f"{N2}/")]
+    net1 = [s for s in scopes if s not in net2]
+    return {"net1": net1 or NONE, "net2": net2 or NONE}
+
+
+ONLY_C1, ONLY_C2 = _only(f"{N1}/{C1}"), _only(f"{N2}/{C2}")
+NOWHERE = _only(f"{N1}/no-such-cluster")
 
 
 def _seed_workloads(conn: Conn, now: datetime) -> None:
@@ -504,7 +600,7 @@ def db() -> Iterator[tuple[Conn, Seed]]:
 
 def _first_column(conn: Conn, sql: str) -> list[str]:
     """
-    Run a variable query and return its first column as text.
+    Run a variable query and return its option values: `__value` if present, else the first column.
 
     Args:
         conn (Conn): Connection.
@@ -513,7 +609,8 @@ def _first_column(conn: Conn, sql: str) -> list[str]:
     Returns:
         list[str]: Option values in result order.
     """
-    return [str(next(iter(r.values()))) for r in conn.execute(cast(LiteralString, sql))]
+    rows = conn.execute(cast(LiteralString, sql)).fetchall()
+    return [str(r["__value"] if "__value" in r else next(iter(r.values()))) for r in rows]
 
 
 def _context(query: PanelQuery, time_from: datetime, time_to: datetime) -> QueryContext:
@@ -589,7 +686,7 @@ def _panel(
     uid: str,
     panel_id: int,
     window: tuple[datetime, datetime] | None = None,
-    **values: str | Sequence[str],
+    scope: Scope | None = None,
 ) -> list[dict[str, Any]]:
     """
     Run one panel's query as Grafana would and return its rows.
@@ -599,7 +696,7 @@ def _panel(
         uid (str): Dashboard UID.
         panel_id (int): Panel id.
         window (tuple[datetime, datetime] | None): Time range; None = the dashboard default.
-        **values (str | Sequence[str]): Variable values (default All).
+        scope (Scope | None): Network dropdown values; a dropdown left out is All.
 
     Returns:
         list[dict[str, Any]]: Rows.
@@ -607,7 +704,7 @@ def _panel(
     conn, seed = db
     query = next(q for q in QUERIES if q.dashboard == uid and q.panel_id == panel_id)
     ctx = _context(query, *(window or time_range(DASHBOARDS[uid], seed.now)))
-    return _execute(conn, query, _with_variables(conn, uid, ctx, values))
+    return _execute(conn, query, _with_variables(conn, uid, ctx, scope or {}))
 
 
 def _one(rows: list[dict[str, Any]]) -> tuple[float | None, str | None]:
@@ -642,28 +739,50 @@ def _latest(rows: list[dict[str, Any]]) -> dict[str, float]:
 # --- every query --------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("selected", [False, True], ids=["all", "one-cluster"])
+SCOPES: dict[str, Scope] = {
+    "all": {},
+    "network1": {"net2": NONE},
+    "one-cluster": ONLY_C1,
+    "nothing": {"net1": NONE, "net2": NONE},
+}
+
+
+@pytest.mark.parametrize("scope", SCOPES)
 @pytest.mark.parametrize("query", QUERIES, ids=[q.label for q in QUERIES])
 def test_panel_query_runs_and_shows_no_raw_codes(
-    db: tuple[Conn, Seed], query: PanelQuery, selected: bool
+    db: tuple[Conn, Seed], query: PanelQuery, scope: str
 ) -> None:
-    """Every query runs over the default range, with All and one cluster; no cell shows a code."""
+    """Every query runs over the default range for each network selection; no cell shows a code."""
     assert query.sql.strip(), f"{query.label}: Postgres target has no rawSql (use code mode)"
-    values = {"cluster": [C1]} if selected else {}
-    rows = _panel(db, query.dashboard, cast(int, query.panel_id), **values)
+    rows = _panel(db, query.dashboard, cast(int, query.panel_id), scope=SCOPES[scope])
     codes = {
         (k, v) for r in rows for k, v in r.items() if isinstance(v, str) and RAW_CODE.search(v)
     }
     assert not codes, f"{query.label}: raw codes {codes}"
 
 
+# Each dropdown: its network's clusters, its servers not in a cluster, those of no known network,
+# then None (ADR-0010).
+UNKNOWN_OPTIONS = [
+    ("ocp4-dev (network unknown)", "?/ocp4-dev"), (f"{LAB} (network unknown)", f"?/{LAB}"),
+    ("Not in a cluster yet (network unknown)", "?/(no cluster)"), ("None", NONE),
+]  # fmt: skip
+OPTIONS = {
+    "net1": [(C1, f"{N1}/{C1}"), ("Not in a cluster yet", f"{N1}/(no cluster)"), *UNKNOWN_OPTIONS],
+    "net2": [
+        (C2, f"{N2}/{C2}"), (C3, f"{N2}/{C3}"), ("Not in a cluster yet", f"{N2}/(no cluster)"),
+        *UNKNOWN_OPTIONS,
+    ],
+}  # fmt: skip
+
+
 @pytest.mark.parametrize("query", VARIABLE_QUERIES, ids=[q.label for q in VARIABLE_QUERIES])
-def test_cluster_options(db: tuple[Conn, Seed], query: PanelQuery) -> None:
-    """Clusters come from the ledger (matched, else named in evidence) and workloads_now."""
+def test_network_dropdown_options(db: tuple[Conn, Seed], query: PanelQuery) -> None:
+    """Clusters from the ledger, workloads_now and power readings, split by network (ADR-0010)."""
     conn, seed = db
     ctx = QueryContext(*time_range(DASHBOARDS[query.dashboard], seed.now))
     rows = _execute(conn, query, _with_variables(conn, query.dashboard, ctx, {}))
-    assert [next(iter(r.values())) for r in rows] == ["(no cluster)", "ocp4-dev", C1, C2]
+    assert [(r["__text"], r["__value"]) for r in rows] == OPTIONS[query.ref_id]
 
 
 # --- Home -------------------------------------------------------------------------------------
@@ -738,11 +857,11 @@ def test_gpu_hours_match_agent_17(db: tuple[Conn, Seed]) -> None:
     """§17: 8 GPUs idle 3 h = 24 GPU-h, 16 when clipped to 2 h; 6 of 8 idle for 2 h = 12."""
     now = db[1].now
     episode = (now - 73 * H, now - 67 * H)
-    assert _one(_panel(db, "ttv-redbull", 2, episode, cluster=[C2]))[0] == pytest.approx(24)
+    assert _one(_panel(db, "ttv-redbull", 2, episode, scope=ONLY_C2))[0] == pytest.approx(24)
     clipped = (now - 72 * H + 30 * M, now - 72 * H + 150 * M)
-    assert _one(_panel(db, "ttv-redbull", 2, clipped, cluster=[C2]))[0] == pytest.approx(16)
+    assert _one(_panel(db, "ttv-redbull", 2, clipped, scope=ONLY_C2))[0] == pytest.approx(16)
     partial_idle = (now - 49 * H, now - 45 * H)
-    assert _one(_panel(db, "ttv-samurai", 2, partial_idle, cluster=[C2]))[0] == pytest.approx(12)
+    assert _one(_panel(db, "ttv-samurai", 2, partial_idle, scope=ONLY_C2))[0] == pytest.approx(12)
 
 
 def test_period_before_the_first_scan_is_a_lower_bound(db: tuple[Conn, Seed]) -> None:
@@ -864,33 +983,109 @@ def test_ml_lists_every_job_with_its_status(db: tuple[Conn, Seed]) -> None:
 
 def test_cluster_filter(db: tuple[Conn, Seed]) -> None:
     """One cluster: its GPUs only; a team with nothing there is a real 0, not 'no data'."""
-    assert _one(_panel(db, "ttv-home", 1, cluster=[C2])) == (8, "of 40 GPUs · 12 have no data")
-    assert _one(_panel(db, "ttv-popai", 1, cluster=[C2]))[0] == 0
-    assert _one(_panel(db, "ttv-apply", 1, cluster=[C2])) == (4, "Apply · 4 GPUs have no data")
-    assert [r["Model"] for r in _panel(db, "ttv-apply", 5, cluster=[C1])] == [
+    assert _one(_panel(db, "ttv-home", 1, scope=ONLY_C2)) == (8, "of 40 GPUs · 12 have no data")
+    assert _one(_panel(db, "ttv-popai", 1, scope=ONLY_C2))[0] == 0
+    assert _one(_panel(db, "ttv-apply", 1, scope=ONLY_C2)) == (4, "Apply · 4 GPUs have no data")
+    assert [r["Model"] for r in _panel(db, "ttv-apply", 5, scope=ONLY_C1)] == [
         "legal", "translate", "chat", "summarise",
     ]  # fmt: skip
-    assert _one(_panel(db, "ttv-redbull", 1, cluster=["(no cluster)"]))[0] == 8
+    assert _one(_panel(db, "ttv-redbull", 1, scope=_only(f"{N1}/(no cluster)")))[0] == 8
+
+
+WHERE = ("In use", "Wasted", "In repair", "No data", "Not measured", "Excluded")
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        ({}, (28, 48, 8, 20, 8, 2)),  # both All: the whole pool, unknown network included
+        ({"net2": NONE}, (8, 40, 0, 4, 0, 0)),  # network1: C1 and gpu-new-03 at site1
+        ({"net1": NONE}, (20, 8, 8, 12, 0, 0)),  # network2: C2 and gpu-repair-12 at site2
+        (ONLY_C1, (8, 32, 0, 4, 0, 0)),
+        ({"net1": [f"{N1}/{C1}"]}, (28, 40, 8, 16, 0, 0)),  # C1 and all of network2
+        (_only("?/ocp4-dev"), (0, 0, 0, 0, 8, 0)),  # a cluster of no known network
+        (_only("?/(no cluster)"), (0, 0, 0, 4, 0, 2)),  # gpu-stale-13 and lab-14
+    ],
+    ids=["all", "network1", "network2", "one-cluster", "cluster-and-network2",
+         "unknown-cluster", "unknown-no-cluster"],
+)  # fmt: skip
+def test_network_dropdowns(db: tuple[Conn, Seed], values: Scope, expected: tuple[int, ...]) -> None:
+    """Both All: every GPU (114); All with None in the other: one network only (ADR-0010)."""
+    [row] = _panel(db, "ttv-home", 3, scope=values)
+    assert tuple(row[c] for c in WHERE) == expected
+
+
+def test_a_network_the_chart_does_not_name_stays_selectable(db: tuple[Conn, Seed]) -> None:
+    """A cluster whose network is neither chart name is in both dropdowns, marked with its name."""
+    conn, seed = db
+    options = {}
+    with conn.transaction(force_rollback=True):
+        conn.execute(
+            "INSERT INTO cluster_networks (cluster, network, source, updated_at)"
+            " VALUES (%s, 'network3', 'metrics', %s)",
+            (LAB, seed.now),
+        )
+        for q in VARIABLE_QUERIES:
+            if q.dashboard == "ttv-power":
+                ctx = QueryContext(*time_range(DASHBOARDS[q.dashboard], seed.now))
+                rows = conn.execute(cast(LiteralString, render(q.sql, ctx))).fetchall()
+                options[q.ref_id] = [(r["__text"], r["__value"]) for r in rows]
+        power = _panel(db, "ttv-power", 1, scope=_only(f"network3/{LAB}"))
+    for name in ("net1", "net2"):
+        assert (f"{LAB} (network network3)", f"network3/{LAB}") in options[name], name
+        assert f"{LAB} (network unknown)" not in dict(options[name]), name
+    assert [(r["Power now"], r["label"]) for r in power] == [
+        (pytest.approx(0.2), "network3 · 2 GPUs reporting"),
+    ]  # fmt: skip
+
+
+def test_network_dropdowns_set_to_none_show_nothing(db: tuple[Conn, Seed]) -> None:
+    """None in both dropdowns selects nothing: 'no data yet', never 0."""
+    nothing: Scope = {"net1": NONE, "net2": NONE}
+    assert _panel(db, "ttv-home", 3, scope=nothing) == []
+    assert _one(_panel(db, "ttv-home", 1, scope=nothing))[0] is None
+
+
+def test_tables_name_the_network(db: tuple[Conn, Seed]) -> None:
+    """Each waste table's Network column: the cluster's, else the site's; 'Unknown' otherwise."""
+    conn, seed = db
+    servers = {r["Server"]: r["Network"] for r in _panel(db, "ttv-redbull", 5)}
+    assert servers == {"gpu-new-03": N1, "gpu-hw-04": N1}  # not in a cluster: site1's
+    assert {r["Server"]: r["Network"] for r in _panel(db, "ttv-samurai", 5)} == {
+        "gpu-empty-01": N1, "gpu-empty-02": N2,
+    }  # fmt: skip
+    assert {(r["Cluster"], r["Network"]) for r in _panel(db, "ttv-apply", 5)} == {
+        (C1, N1), (C2, N2),
+    }  # fmt: skip
+    assert {(r["Cluster"], r["Network"]) for r in _panel(db, "ttv-ml", 5)} == {(C1, N1), (C2, N2)}
+    with conn.transaction(force_rollback=True):
+        conn.execute("DELETE FROM cluster_networks WHERE cluster = %s", (C2,))
+        query = next(q for q in QUERIES if q.dashboard == "ttv-samurai" and q.panel_id == 5)
+        ctx = _with_variables(conn, "ttv-samurai", _context(query, seed.now - 7 * D, seed.now), {})
+        rows = conn.execute(cast(LiteralString, render(query.sql, ctx))).fetchall()
+    assert {r["Server"]: r["Network"] for r in rows} == {
+        "gpu-empty-01": N1, "gpu-empty-02": "Unknown",
+    }  # fmt: skip
 
 
 def test_unknown_is_never_zero(db: tuple[Conn, Seed]) -> None:
     """A cluster with no GPUs gives no value or no rows ("no data yet"), never 0."""
-    nowhere = ["no-such-cluster"]
     for uid, pid in (("ttv-home", 1), ("ttv-home", 2), ("ttv-home", 11), ("ttv-home", 12),
                      *(("ttv-home", p) for p in range(5, 10)),
                      *((u, p) for u in TEAM_PAGES for p in (1, 2, 6))):  # fmt: skip
-        assert _one(_panel(db, uid, pid, cluster=nowhere))[0] is None, (uid, pid)
+        assert _one(_panel(db, uid, pid, scope=NOWHERE))[0] is None, (uid, pid)
     for uid, pid in (("ttv-home", 3), ("ttv-home", 10), ("ttv-home", 13),
-                     *((u, p) for u in TEAM_PAGES for p in (3, 4, 5, 7))):  # fmt: skip
-        assert _panel(db, uid, pid, cluster=nowhere) == [], (uid, pid)
+                     *((u, p) for u in TEAM_PAGES for p in (3, 4, 5, 7)),
+                     *(("ttv-power", p) for p in range(1, 7))):  # fmt: skip
+        assert _panel(db, uid, pid, scope=NOWHERE) == [], (uid, pid)
 
 
 def test_before_the_first_scan_nothing_reads_zero(db: tuple[Conn, Seed]) -> None:
-    """An empty ledger (a new install) shows 'no data yet' everywhere, never 0 waste."""
+    """An empty ledger (a new install) shows 'no data yet' everywhere, never 0 waste or power."""
     conn, seed = db
     with conn.transaction(force_rollback=True):
         conn.execute("DELETE FROM workloads_now; DELETE FROM capacity_intervals;"
-                     " DELETE FROM scan_runs")  # fmt: skip
+                     " DELETE FROM scan_runs; DELETE FROM gpu_power_samples")  # fmt: skip
         for query in QUERIES:
             ctx = _context(query, *time_range(DASHBOARDS[query.dashboard], seed.now))
             sql = render(query.sql, _with_variables(conn, query.dashboard, ctx, {}))
@@ -900,6 +1095,10 @@ def test_before_the_first_scan_nothing_reads_zero(db: tuple[Conn, Seed]) -> None
             assert all(v is None for v in numbers), (query.label, rows)
             if query.dashboard == "ttv-home" and query.panel_id in (1, 2):
                 assert [r["label"] for r in rows] == ["nothing measured yet"], query.label
+            if query.dashboard == "ttv-power" and query.panel_id == 1:  # networks, no reading
+                assert [r["label"] for r in rows] == [
+                    f"{N1} · 1 cluster not reporting", f"{N2} · 2 clusters not reporting",
+                ]  # fmt: skip
 
 
 # --- AWS price (present-day valuation, ADR-0003; synthetic rates) -----------------------------
@@ -925,12 +1124,12 @@ def test_linear_pricing_matches_agent_17(db: tuple[Conn, Seed]) -> None:
     """§17 at a synthetic $1 per GPU-hour: 24 GPU-hours cost $24, and $16 clipped to 2 h."""
     now = db[1].now
     episode = (now - 73 * H, now - 67 * H)
-    assert _one(_panel(db, "ttv-redbull", 6, episode, cluster=[C2]))[0] == pytest.approx(24)
+    assert _one(_panel(db, "ttv-redbull", 6, episode, scope=ONLY_C2))[0] == pytest.approx(24)
     clipped = (now - 72 * H + 30 * M, now - 72 * H + 150 * M)
-    assert _one(_panel(db, "ttv-redbull", 6, clipped, cluster=[C2]))[0] == pytest.approx(16)
+    assert _one(_panel(db, "ttv-redbull", 6, clipped, scope=ONLY_C2))[0] == pytest.approx(16)
     # The same 6 GPUs idle for 2 h on H100s at $10 (§17's partial idle) cost $120.
     partial_idle = (now - 49 * H, now - 45 * H)
-    assert _one(_panel(db, "ttv-samurai", 6, partial_idle, cluster=[C2]))[0] == pytest.approx(120)
+    assert _one(_panel(db, "ttv-samurai", 6, partial_idle, scope=ONLY_C2))[0] == pytest.approx(120)
 
 
 def test_costing_now(db: tuple[Conn, Seed]) -> None:
@@ -938,7 +1137,7 @@ def test_costing_now(db: tuple[Conn, Seed]) -> None:
     value, label = _one(_panel(db, "ttv-home", 12))
     assert value == pytest.approx(400)
     assert label == f"at least $9,600 a day · 8 wasted GPUs have no AWS price · {db[1].price_list}"
-    assert _one(_panel(db, "ttv-home", 12, cluster=[C2])) == (
+    assert _one(_panel(db, "ttv-home", 12, scope=ONLY_C2)) == (
         pytest.approx(80),
         f"about $1,920 a day · {db[1].price_list}",
     )  # 4 empty H100s and 4 not-starting H100s
@@ -1026,11 +1225,14 @@ def test_home_gpus_by_model(db: tuple[Conn, Seed]) -> None:
 
 
 def test_model_rows_add_up_to_where_every_gpu_is(db: tuple[Conn, Seed]) -> None:
-    """The per-model counts sum to the summary's groups and the total row, for any cluster."""
-    for cluster in ([], [C1], [C2], ["(no cluster)"]):
-        values = {"cluster": cluster} if cluster else {}
-        rows = _panel(db, "ttv-home", 13, **values)
-        [where] = _panel(db, "ttv-home", 3, **values)
+    """The per-model counts sum to the summary's groups and the total row, for any selection."""
+    selections: tuple[Scope, ...] = (
+        {}, {"net2": NONE}, {"net1": NONE}, ONLY_C1, ONLY_C2, _only(f"{N1}/(no cluster)"),
+        _only("?/(no cluster)"),
+    )  # fmt: skip
+    for values in selections:
+        rows = _panel(db, "ttv-home", 13, scope=values)
+        [where] = _panel(db, "ttv-home", 3, scope=values)
         models, [total] = rows[:-1], rows[-1:]
         for column in ("In use", "Wasted", "In repair", "No data"):
             assert sum(r[column] for r in models) == total[column] == where[column], column
@@ -1048,7 +1250,7 @@ def test_team_pages_show_wasted_gpus_by_model(db: tuple[Conn, Seed]) -> None:
         "ttv-apply": [("B200 180GB", 4), ("H100 80GB", 4)],
         "ttv-ml": [("H100 80GB", 4)],
     }
-    assert [(r["GPU model"], r["Wasted GPUs"]) for r in _panel(db, "ttv-popai", 7, cluster=[C2])
+    assert [(r["GPU model"], r["Wasted GPUs"]) for r in _panel(db, "ttv-popai", 7, scope=ONLY_C2)
             ] == [("No wasted GPUs", 0)]  # fmt: skip
 
 
@@ -1060,8 +1262,8 @@ def test_gpus_drawing_power_with_no_pod_are_no_data_not_waste(db: tuple[Conn, Se
     assert _one(_panel(db, "ttv-samurai", 8)) == (4, "GPUs with no pod: ask the platform team")
     assert _one(_panel(db, "ttv-samurai", 1))[0] == 12  # not Samurai's waste
     assert _panel(db, "ttv-home", 3)[0]["No data"] == 20  # 16 + the 4 drawing power
-    assert _one(_panel(db, "ttv-samurai", 8, cluster=[C2]))[0] == 0  # a real 0 there
-    assert _one(_panel(db, "ttv-samurai", 8, cluster=["no-such-cluster"]))[0] is None
+    assert _one(_panel(db, "ttv-samurai", 8, scope=ONLY_C2))[0] == 0  # a real 0 there
+    assert _one(_panel(db, "ttv-samurai", 8, scope=NOWHERE))[0] is None
 
 
 def test_power_columns(db: tuple[Conn, Seed]) -> None:
@@ -1079,3 +1281,113 @@ def test_power_columns(db: tuple[Conn, Seed]) -> None:
         "sweep": (None, "No data"), "batch-infer": ("55%", "Busy"),
         "vision-train": ("66%", "Busy"), "llama-ft": ("70%", "Busy"), "pretrain": ("85%", "Busy"),
     }  # fmt: skip
+
+
+# --- GPU power by network (ADR-0010; synthetic readings, `_seed_power`) -------------------------
+
+
+UNKNOWN_NET = "Network unknown"
+H100_CARD = "H100 80GB HBM3"
+
+
+def _since(seed: Seed) -> str:
+    """
+    Return the 'readings since' text for the fixture's first power reading.
+
+    Args:
+        seed (Seed): The fixture times.
+
+    Returns:
+        str: e.g. `readings since 30 Nov 2026 08:05 UTC`.
+    """
+    first = seed.now - 10 * M - 575 * 5 * M
+    return f"readings since {first.day} {first:%b %Y %H:%M} UTC"
+
+
+def test_power_now_by_network(db: tuple[Conn, Seed]) -> None:
+    """Each network's latest readings; a cluster that stopped reporting is named, never 0 W."""
+    got = [(r["Power now"], r["label"]) for r in _panel(db, "ttv-power", 1)]
+    assert got == [
+        (pytest.approx(7.0), f"{N1} · 12 GPUs reporting"),  # 8 x 700 W + 4 x 350 W
+        (pytest.approx(3.2), f"{N2} · 8 GPUs reporting · 1 cluster not reporting"),  # C3
+        (pytest.approx(0.2), f"{UNKNOWN_NET} · 2 GPUs reporting"),
+    ]
+    only_c3 = _panel(db, "ttv-power", 1, scope=_only(f"{N2}/{C3}"))
+    assert [(r["Power now"], r["label"]) for r in only_c3] == [
+        (None, f"{N2} · 1 cluster not reporting"),  # "No data", never 0
+    ]  # fmt: skip
+    assert [r["label"] for r in _panel(db, "ttv-power", 1, scope={"net2": NONE})] == [
+        f"{N1} · 12 GPUs reporting",
+    ]  # fmt: skip
+
+
+def test_average_power_in_the_period(db: tuple[Conn, Seed]) -> None:
+    """Hourly averages per cluster and card, summed by network, averaged over the period."""
+    now, since = db[1].now, _since(db[1])
+    rows = {r["label"].split(" · ")[0]: (r["Average power"], r["label"])
+            for r in _panel(db, "ttv-power", 2)}  # fmt: skip
+    assert rows[N1] == (pytest.approx(7.0), f"{N1} · 12 GPUs on average · {since}")
+    assert rows[UNKNOWN_NET] == (
+        pytest.approx(0.2), f"{UNKNOWN_NET} · 2 GPUs on average · {since}"
+    )  # fmt: skip
+    assert 3.2 < rows[N2][0] < 7.2  # C3's 4.0 kW for all but the last 2 h
+    window = (now - 40 * H, now - 20 * H)  # C1's missed scan is inside, C3 still reports
+    got = [(r["Average power"], r["label"]) for r in _panel(db, "ttv-power", 2, window)]
+    assert got == [
+        (pytest.approx(7.0), f"{N1} · 12 GPUs on average"),
+        (pytest.approx(7.2), f"{N2} · 16 GPUs on average"),
+        (pytest.approx(0.2), f"{UNKNOWN_NET} · 2 GPUs on average"),
+    ]
+
+
+def test_power_over_time_has_no_dip_for_a_missed_scan(db: tuple[Conn, Seed]) -> None:
+    """Each cluster and card is averaged per point first: C1's missed scan leaves no dip."""
+    series: dict[str, set[float]] = {}
+    for r in _panel(db, "ttv-power", 3):
+        series.setdefault(r["metric"], set()).add(round(float(r["value"]), 6))
+    assert series == {N1: {7.0}, N2: {7.2, 3.2}, UNKNOWN_NET: {0.2}}  # C3 silent for 2 h
+    assert list(series) == [N1, N2, UNKNOWN_NET]
+
+
+CARD_PAIRS = [(card, net) for card in ("B200", H100_CARD, "Unknown model")
+              for net in (N1, N2, UNKNOWN_NET)]  # fmt: skip
+
+
+def test_average_power_per_gpu_by_card(db: tuple[Conn, Seed]) -> None:
+    """Watts per GPU = power / GPUs over the period; every card and network pair, None if absent."""
+    rows = _panel(db, "ttv-power", 4)
+    assert [(r["Card"], r["Network"]) for r in rows] == CARD_PAIRS  # biggest card first
+    assert [r["Watts per GPU"] for r in rows] == [
+        pytest.approx(700), pytest.approx(400), None,
+        pytest.approx(350), pytest.approx(500), None,
+        None, None, pytest.approx(100),
+    ]  # fmt: skip
+
+
+def test_share_of_rated_power_by_card(db: tuple[Conn, Seed]) -> None:
+    """Drawn / rated power over the period; no rating gives no bar, never 0%."""
+    rows = _panel(db, "ttv-power", 5)
+    assert [(r["Card"], r["Network"]) for r in rows] == CARD_PAIRS
+    assert [r["Share of rated power"] for r in rows] == [
+        pytest.approx(70), pytest.approx(40), None,
+        pytest.approx(50), pytest.approx(100 * 500 / 700), None,
+        None, None, None,  # the LAB GPUs have no known rating
+    ]  # fmt: skip
+
+
+POWER_COLS = ("Network", "Card", "GPUs reporting now", "Average watts per GPU (period)",
+              "Share of rated power (period)", "Power now")  # fmt: skip
+
+
+def test_cards_by_network_table(db: tuple[Conn, Seed]) -> None:
+    """One row per network and card; 'No rating' and no reading now are never 0."""
+    rows = [tuple(r[c] for c in POWER_COLS) for r in _panel(db, "ttv-power", 6)]
+    assert rows == [
+        (N1, "B200", 8, pytest.approx(700), "70%", pytest.approx(5.6)),
+        (N1, H100_CARD, 4, pytest.approx(350), "50%", pytest.approx(1.4)),
+        (N2, "B200", 8, pytest.approx(400), "40%", pytest.approx(3.2)),
+        (N2, H100_CARD, None, pytest.approx(500), "71%", None),  # C3: no reading now
+        (UNKNOWN_NET, "Unknown model", 2, pytest.approx(100), "No rating", pytest.approx(0.2)),
+    ]
+    network1 = _panel(db, "ttv-power", 6, scope={"net2": NONE})
+    assert [(r["Network"], r["Card"]) for r in network1] == [(N1, "B200"), (N1, H100_CARD)]

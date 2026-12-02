@@ -1,0 +1,787 @@
+{
+  "uid": "ttv-power",
+  "title": "GPU power: networks compared",
+  "description": "Managers' comparison of the two networks' GPU power: how much power each network's GPUs draw now and over the period, and how hard each card works in each network, to see which network really needs more GPUs.",
+  "tags": [
+    "gpu-ttv",
+    "gpu-power"
+  ],
+  "timezone": "browser",
+  "editable": false,
+  "graphTooltip": 1,
+  "refresh": "5m",
+  "schemaVersion": 39,
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "timepicker": {},
+  "fiscalYearStartMonth": 0,
+  "liveNow": false,
+  "weekStart": "",
+  "version": 1,
+  "links": [
+    {
+      "title": "Summary",
+      "type": "link",
+      "url": "/d/ttv-home",
+      "tooltip": "All teams: GPUs wasted now and over time",
+      "icon": "dashboard",
+      "tags": [],
+      "asDropdown": false,
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false
+    },
+    {
+      "title": "Samurai",
+      "type": "link",
+      "url": "/d/ttv-samurai",
+      "tooltip": "Healthy GPUs with nothing running on them",
+      "icon": "dashboard",
+      "tags": [],
+      "asDropdown": false,
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false
+    },
+    {
+      "title": "Redbull",
+      "type": "link",
+      "url": "/d/ttv-redbull",
+      "tooltip": "Servers that are not ready to use yet",
+      "icon": "dashboard",
+      "tags": [],
+      "asDropdown": false,
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false
+    },
+    {
+      "title": "POPAI",
+      "type": "link",
+      "url": "/d/ttv-popai",
+      "tooltip": "Ready servers whose GPU software is not working",
+      "icon": "dashboard",
+      "tags": [],
+      "asDropdown": false,
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false
+    },
+    {
+      "title": "Apply",
+      "type": "link",
+      "url": "/d/ttv-apply",
+      "tooltip": "Models that get few or no requests",
+      "icon": "dashboard",
+      "tags": [],
+      "asDropdown": false,
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false
+    },
+    {
+      "title": "Machine Learning",
+      "type": "link",
+      "url": "/d/ttv-ml",
+      "tooltip": "Machine learning jobs that barely use their GPUs",
+      "icon": "dashboard",
+      "tags": [],
+      "asDropdown": false,
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false
+    },
+    {
+      "title": "Power",
+      "type": "link",
+      "url": "/d/ttv-power",
+      "tooltip": "Compare the GPU power of the two networks",
+      "icon": "dashboard",
+      "tags": [],
+      "asDropdown": false,
+      "includeVars": true,
+      "keepTime": true,
+      "targetBlank": false
+    }
+  ],
+  "annotations": {
+    "list": []
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "net1",
+        "label": "@@TTV_NETWORK_1@@ clusters",
+        "description": "Clusters to show, one list per network: this network's clusters, its servers that are not in a cluster yet, then those whose network is unknown (in both lists, marked '(network unknown)'), then None. All in both lists shows every GPU, including those whose network is unknown. All in this list and None in the other shows only this network. A cluster marked with another network's name means the chart's network names do not match the data.",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "ttv-postgres"
+        },
+        "query": "WITH k AS (\n  SELECT coalesce(i.cluster, i.evidence ->> 'cluster', i.evidence ->> 'cluster_name', '(no cluster)') AS cluster, i.asset_id\n  FROM capacity_intervals i\n  WHERE i.ended_at IS NULL OR i.ended_at > now() - interval '30 days'\n), c AS (\n  SELECT k.cluster, CASE WHEN k.cluster = '(no cluster)' THEN k.asset_id END AS asset_id FROM k\n  UNION\n  SELECT w.cluster, NULL FROM workloads_now w\n  UNION\n  SELECT p.cluster, NULL FROM gpu_power_samples p WHERE p.observed_at > now() - interval '30 days'\n), v AS (\n  SELECT DISTINCT c.cluster, ttv_network(c.cluster, c.asset_id) AS network, ttv_scope(c.cluster, c.asset_id) AS scope\n  FROM c\n), m AS (\n  SELECT v.*, v.network IS NULL OR v.network NOT IN ('@@TTV_NETWORK_1@@', '@@TTV_NETWORK_2@@') AS other\n  FROM v\n)\nSELECT o.__text, o.__value\nFROM (\n  SELECT CASE WHEN m.cluster = '(no cluster)' THEN 'Not in a cluster yet' ELSE m.cluster END\n         || CASE WHEN m.network IS NULL THEN ' (network unknown)'\n                 WHEN m.other THEN ' (network ' || m.network || ')' ELSE '' END AS __text,\n         m.scope AS __value,\n         CASE WHEN m.other THEN 3 ELSE 1 END + CASE WHEN m.cluster = '(no cluster)' THEN 1 ELSE 0 END AS ord\n  FROM m\n  WHERE m.network = '@@TTV_NETWORK_1@@' OR m.other\n  UNION ALL\n  SELECT 'None', '__none__', 5\n) o\nORDER BY o.ord, o.__text",
+        "refresh": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": "'__all__:@@TTV_NETWORK_1@@'",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": [],
+        "sort": 0,
+        "hide": 0,
+        "regex": "",
+        "skipUrlSync": false,
+        "definition": "WITH k AS (\n  SELECT coalesce(i.cluster, i.evidence ->> 'cluster', i.evidence ->> 'cluster_name', '(no cluster)') AS cluster, i.asset_id\n  FROM capacity_intervals i\n  WHERE i.ended_at IS NULL OR i.ended_at > now() - interval '30 days'\n), c AS (\n  SELECT k.cluster, CASE WHEN k.cluster = '(no cluster)' THEN k.asset_id END AS asset_id FROM k\n  UNION\n  SELECT w.cluster, NULL FROM workloads_now w\n  UNION\n  SELECT p.cluster, NULL FROM gpu_power_samples p WHERE p.observed_at > now() - interval '30 days'\n), v AS (\n  SELECT DISTINCT c.cluster, ttv_network(c.cluster, c.asset_id) AS network, ttv_scope(c.cluster, c.asset_id) AS scope\n  FROM c\n), m AS (\n  SELECT v.*, v.network IS NULL OR v.network NOT IN ('@@TTV_NETWORK_1@@', '@@TTV_NETWORK_2@@') AS other\n  FROM v\n)\nSELECT o.__text, o.__value\nFROM (\n  SELECT CASE WHEN m.cluster = '(no cluster)' THEN 'Not in a cluster yet' ELSE m.cluster END\n         || CASE WHEN m.network IS NULL THEN ' (network unknown)'\n                 WHEN m.other THEN ' (network ' || m.network || ')' ELSE '' END AS __text,\n         m.scope AS __value,\n         CASE WHEN m.other THEN 3 ELSE 1 END + CASE WHEN m.cluster = '(no cluster)' THEN 1 ELSE 0 END AS ord\n  FROM m\n  WHERE m.network = '@@TTV_NETWORK_1@@' OR m.other\n  UNION ALL\n  SELECT 'None', '__none__', 5\n) o\nORDER BY o.ord, o.__text"
+      },
+      {
+        "name": "net2",
+        "label": "@@TTV_NETWORK_2@@ clusters",
+        "description": "Clusters to show, one list per network: this network's clusters, its servers that are not in a cluster yet, then those whose network is unknown (in both lists, marked '(network unknown)'), then None. All in both lists shows every GPU, including those whose network is unknown. All in this list and None in the other shows only this network. A cluster marked with another network's name means the chart's network names do not match the data.",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "ttv-postgres"
+        },
+        "query": "WITH k AS (\n  SELECT coalesce(i.cluster, i.evidence ->> 'cluster', i.evidence ->> 'cluster_name', '(no cluster)') AS cluster, i.asset_id\n  FROM capacity_intervals i\n  WHERE i.ended_at IS NULL OR i.ended_at > now() - interval '30 days'\n), c AS (\n  SELECT k.cluster, CASE WHEN k.cluster = '(no cluster)' THEN k.asset_id END AS asset_id FROM k\n  UNION\n  SELECT w.cluster, NULL FROM workloads_now w\n  UNION\n  SELECT p.cluster, NULL FROM gpu_power_samples p WHERE p.observed_at > now() - interval '30 days'\n), v AS (\n  SELECT DISTINCT c.cluster, ttv_network(c.cluster, c.asset_id) AS network, ttv_scope(c.cluster, c.asset_id) AS scope\n  FROM c\n), m AS (\n  SELECT v.*, v.network IS NULL OR v.network NOT IN ('@@TTV_NETWORK_1@@', '@@TTV_NETWORK_2@@') AS other\n  FROM v\n)\nSELECT o.__text, o.__value\nFROM (\n  SELECT CASE WHEN m.cluster = '(no cluster)' THEN 'Not in a cluster yet' ELSE m.cluster END\n         || CASE WHEN m.network IS NULL THEN ' (network unknown)'\n                 WHEN m.other THEN ' (network ' || m.network || ')' ELSE '' END AS __text,\n         m.scope AS __value,\n         CASE WHEN m.other THEN 3 ELSE 1 END + CASE WHEN m.cluster = '(no cluster)' THEN 1 ELSE 0 END AS ord\n  FROM m\n  WHERE m.network = '@@TTV_NETWORK_2@@' OR m.other\n  UNION ALL\n  SELECT 'None', '__none__', 5\n) o\nORDER BY o.ord, o.__text",
+        "refresh": 1,
+        "multi": true,
+        "includeAll": true,
+        "allValue": "'__all__:@@TTV_NETWORK_2@@'",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "options": [],
+        "sort": 0,
+        "hide": 0,
+        "regex": "",
+        "skipUrlSync": false,
+        "definition": "WITH k AS (\n  SELECT coalesce(i.cluster, i.evidence ->> 'cluster', i.evidence ->> 'cluster_name', '(no cluster)') AS cluster, i.asset_id\n  FROM capacity_intervals i\n  WHERE i.ended_at IS NULL OR i.ended_at > now() - interval '30 days'\n), c AS (\n  SELECT k.cluster, CASE WHEN k.cluster = '(no cluster)' THEN k.asset_id END AS asset_id FROM k\n  UNION\n  SELECT w.cluster, NULL FROM workloads_now w\n  UNION\n  SELECT p.cluster, NULL FROM gpu_power_samples p WHERE p.observed_at > now() - interval '30 days'\n), v AS (\n  SELECT DISTINCT c.cluster, ttv_network(c.cluster, c.asset_id) AS network, ttv_scope(c.cluster, c.asset_id) AS scope\n  FROM c\n), m AS (\n  SELECT v.*, v.network IS NULL OR v.network NOT IN ('@@TTV_NETWORK_1@@', '@@TTV_NETWORK_2@@') AS other\n  FROM v\n)\nSELECT o.__text, o.__value\nFROM (\n  SELECT CASE WHEN m.cluster = '(no cluster)' THEN 'Not in a cluster yet' ELSE m.cluster END\n         || CASE WHEN m.network IS NULL THEN ' (network unknown)'\n                 WHEN m.other THEN ' (network ' || m.network || ')' ELSE '' END AS __text,\n         m.scope AS __value,\n         CASE WHEN m.other THEN 3 ELSE 1 END + CASE WHEN m.cluster = '(no cluster)' THEN 1 ELSE 0 END AS ord\n  FROM m\n  WHERE m.network = '@@TTV_NETWORK_2@@' OR m.other\n  UNION ALL\n  SELECT 'None', '__none__', 5\n) o\nORDER BY o.ord, o.__text"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "stat",
+      "id": 1,
+      "title": "Power now, by network",
+      "description": "Total power the GPUs of each network draw right now, in kilowatts (kW): each cluster's latest reading, when it comes from the latest scan or the last 15 minutes. Below the number: how many GPUs are reporting, and how many clusters have no recent reading. A network with no recent reading shows 'No data', never 0.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ttv-postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 6
+      },
+      "options": {
+        "reduceOptions": {
+          "values": true,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "limit": 10
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value_and_name",
+        "orientation": "auto",
+        "wideLayout": true,
+        "showPercentChange": false,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 40
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "kwatt",
+          "decimals": 1,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "noValue": "No data",
+          "displayName": "${__data.fields.label}"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ttv-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH u AS MATERIALIZED (\n  SELECT p.cluster FROM gpu_power_samples p WHERE p.observed_at > now() - interval '30 days'\n  UNION\n  SELECT cn.cluster FROM cluster_networks cn WHERE cn.updated_at > now() - interval '30 days'\n), cl AS MATERIALIZED (\n  SELECT u.cluster, coalesce(ttv_network(u.cluster, NULL), 'Network unknown') AS network,\n         (SELECT max(p.observed_at) FROM gpu_power_samples p WHERE p.cluster = u.cluster) AS last_at\n  FROM u\n  WHERE ttv_in_scope(u.cluster, NULL, ARRAY[$net1, $net2]::text[])\n), f AS (\n  SELECT cl.*, (cl.last_at >= (SELECT max(started_at) FROM scan_runs WHERE kind = 'engine' AND status IN ('ok', 'partial')) OR cl.last_at > now() - interval '15 minutes') IS TRUE AS fresh\n  FROM cl\n), n AS (\n  SELECT f.network, sum(p.watts) / 1000 AS kw, sum(p.gpus) AS gpus,\n         count(DISTINCT f.cluster) FILTER (WHERE NOT f.fresh) AS silent\n  FROM f\n  LEFT JOIN gpu_power_samples p ON f.fresh AND p.cluster = f.cluster AND p.observed_at = f.last_at\n  GROUP BY f.network\n)\nSELECT n.kw AS \"Power now\",\n       concat_ws(' · ', n.network,\n                 to_char(n.gpus, 'FM999,999,990') || ' GPUs reporting',\n                 CASE WHEN n.silent = 1 THEN '1 cluster not reporting'\n                      WHEN n.silent > 1 THEN n.silent || ' clusters not reporting' END) AS label\nFROM n\nORDER BY n.network = 'Network unknown', n.network"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "id": 2,
+      "title": "Average power in the period, by network",
+      "description": "Each network's average total GPU power over the selected period, in kilowatts (kW). Each cluster and card is averaged per hour first, so a missed scan does not pull the average down. Below the number: how many GPUs reported on average, and when readings start if that is after the start of the period.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ttv-postgres"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 6
+      },
+      "options": {
+        "reduceOptions": {
+          "values": true,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "limit": 10
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value_and_name",
+        "orientation": "auto",
+        "wideLayout": true,
+        "showPercentChange": false,
+        "text": {
+          "titleSize": 14,
+          "valueSize": 40
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "kwatt",
+          "decimals": 1,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "noValue": "No data",
+          "displayName": "${__data.fields.label}"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ttv-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH u AS MATERIALIZED (\n  SELECT DISTINCT p.cluster FROM gpu_power_samples p WHERE $__timeFilter(p.observed_at)\n), cl AS MATERIALIZED (\n  SELECT u.cluster, coalesce(ttv_network(u.cluster, NULL), 'Network unknown') AS network\n  FROM u\n  WHERE ttv_in_scope(u.cluster, NULL, ARRAY[$net1, $net2]::text[])\n), s AS (\n  SELECT cl.network, p.cluster, p.gpu_model, date_trunc('hour', p.observed_at) AS hour,\n         avg(p.watts) AS watts, avg(p.gpus) AS gpus, min(p.observed_at) AS first_at\n  FROM gpu_power_samples p\n  JOIN cl ON cl.cluster = p.cluster\n  WHERE $__timeFilter(p.observed_at)\n  GROUP BY cl.network, p.cluster, p.gpu_model, date_trunc('hour', p.observed_at)\n), h AS (\n  SELECT s.network, s.hour, sum(s.watts) AS watts, sum(s.gpus) AS gpus, min(s.first_at) AS first_at\n  FROM s\n  GROUP BY s.network, s.hour\n)\nSELECT avg(h.watts) / 1000 AS \"Average power\",\n       concat_ws(' · ', h.network,\n                 to_char(avg(h.gpus), 'FM999,999,990') || ' GPUs on average',\n                 CASE WHEN min(h.first_at) > $__timeFrom()::timestamptz + interval '15 minutes'\n                      THEN 'readings since ' || to_char(min(h.first_at) AT TIME ZONE 'UTC', 'FMDD Mon YYYY HH24:MI') || ' UTC' END) AS label\nFROM h\nGROUP BY h.network\nORDER BY h.network = 'Network unknown', h.network"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "id": 3,
+      "title": "Total power over time, by network",
+      "description": "Total GPU power of each network over time, in kilowatts (kW). Each cluster and card is averaged over every point of the line before the networks are added up, so a single missed scan does not show as a dip. A gap means no reading at that time. When a cluster stops reporting, its network's line drops by that cluster's power; 'Power now' says how many clusters are not reporting.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ttv-postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 6,
+        "w": 24,
+        "h": 9
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "kwatt",
+          "decimals": 1,
+          "min": 0,
+          "noValue": "No data",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "showPoints": "never",
+            "spanNulls": false,
+            "stacking": {
+              "mode": "none",
+              "group": "A"
+            },
+            "axisPlacement": "auto",
+            "axisLabel": "kW"
+          },
+          "color": {
+            "mode": "palette-classic-by-name"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Network unknown"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "text"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ttv-postgres"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "rawQuery": true,
+          "rawSql": "WITH u AS MATERIALIZED (\n  SELECT DISTINCT p.cluster FROM gpu_power_samples p WHERE $__timeFilter(p.observed_at)\n), cl AS MATERIALIZED (\n  SELECT u.cluster, coalesce(ttv_network(u.cluster, NULL), 'Network unknown') AS network\n  FROM u\n  WHERE ttv_in_scope(u.cluster, NULL, ARRAY[$net1, $net2]::text[])\n), s AS (\n  SELECT floor(extract(epoch FROM p.observed_at) / b.secs) * b.secs AS bucket, cl.network, p.cluster, p.gpu_model,\n         avg(p.watts) AS watts\n  FROM gpu_power_samples p\n  JOIN cl ON cl.cluster = p.cluster\n  CROSS JOIN (SELECT greatest($__interval_ms, 900000) / 1000.0 AS secs) b\n  WHERE $__timeFilter(p.observed_at)\n  GROUP BY 1, cl.network, p.cluster, p.gpu_model\n)\nSELECT to_timestamp(s.bucket) AS time, s.network AS metric, sum(s.watts) / 1000 AS value\nFROM s\nGROUP BY s.bucket, s.network\nORDER BY s.bucket, s.network = 'Network unknown', s.network"
+        }
+      ]
+    },
+    {
+      "type": "barchart",
+      "id": 4,
+      "title": "Average power per GPU, by card",
+      "description": "How many watts one GPU of each card draws on average in each network over the selected period: total power divided by the GPUs reporting. It includes GPUs with nothing running on them, so compare one card's bars to see which network works its GPUs harder. A card a network does not have has no bar.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ttv-postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 15,
+        "w": 12,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "lineWidth": 0,
+            "fillOpacity": 85,
+            "gradientMode": "none",
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "axisColorMode": "text",
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisSoftMin": 0,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "unit": "watt",
+          "decimals": 0,
+          "min": 0,
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic-by-name"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Network unknown"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "text"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "orientation": "horizontal",
+        "stacking": "none",
+        "showValue": "always",
+        "groupWidth": 0.7,
+        "barWidth": 0.8,
+        "barRadius": 0,
+        "fullHighlight": false,
+        "xTickLabelRotation": 0,
+        "xTickLabelSpacing": 0,
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "text": {
+          "valueSize": 14
+        }
+      },
+      "transformations": [
+        {
+          "id": "groupingToMatrix",
+          "options": {
+            "columnField": "Network",
+            "rowField": "Card",
+            "valueField": "Watts per GPU",
+            "emptyValue": "null"
+          }
+        }
+      ],
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ttv-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH u AS MATERIALIZED (\n  SELECT DISTINCT p.cluster FROM gpu_power_samples p WHERE $__timeFilter(p.observed_at)\n), cl AS MATERIALIZED (\n  SELECT u.cluster, coalesce(ttv_network(u.cluster, NULL), 'Network unknown') AS network\n  FROM u\n  WHERE ttv_in_scope(u.cluster, NULL, ARRAY[$net1, $net2]::text[])\n), d AS (\n  SELECT CASE WHEN p.gpu_model = '(unknown)' THEN 'Unknown model' ELSE regexp_replace(p.gpu_model, '^NVIDIA ', '') END AS card, cl.network,\n         sum(p.watts) AS watts, sum(p.gpus) AS gpus, sum(p.rated_draw) AS draw, sum(p.rated_watts) AS rated\n  FROM gpu_power_samples p\n  JOIN cl ON cl.cluster = p.cluster\n  WHERE $__timeFilter(p.observed_at)\n  GROUP BY 1, cl.network\n), cards AS (\n  SELECT d.card, sum(d.gpus) AS weight FROM d GROUP BY d.card\n), nets AS (\n  SELECT DISTINCT d.network FROM d\n)\nSELECT c.card AS \"Card\", n.network AS \"Network\", d.watts / d.gpus AS \"Watts per GPU\"\nFROM cards c\nCROSS JOIN nets n\nLEFT JOIN d ON d.card = c.card AND d.network = n.network\nORDER BY c.weight DESC, c.card, n.network = 'Network unknown', n.network"
+        }
+      ]
+    },
+    {
+      "type": "barchart",
+      "id": 5,
+      "title": "How hard the cards work: share of rated power, by card",
+      "description": "The power each card's GPUs drew as a share of their rated power (the power limit, else the card's rating), averaged over the selected period, by network. The average includes GPUs with nothing running on them, so read it as how busy that network's cards are: 70% means its B200s drew 70% of what they can. A card with no known rating has no bar; the table below says 'No rating'.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ttv-postgres"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 15,
+        "w": 12,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "lineWidth": 0,
+            "fillOpacity": 85,
+            "gradientMode": "none",
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "axisColorMode": "text",
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisSoftMin": 0,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            },
+            "axisSoftMax": 100
+          },
+          "unit": "percent",
+          "decimals": 0,
+          "min": 0,
+          "noValue": "No data",
+          "color": {
+            "mode": "palette-classic-by-name"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Network unknown"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "text"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "orientation": "horizontal",
+        "stacking": "none",
+        "showValue": "always",
+        "groupWidth": 0.7,
+        "barWidth": 0.8,
+        "barRadius": 0,
+        "fullHighlight": false,
+        "xTickLabelRotation": 0,
+        "xTickLabelSpacing": 0,
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom",
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        },
+        "text": {
+          "valueSize": 14
+        }
+      },
+      "transformations": [
+        {
+          "id": "groupingToMatrix",
+          "options": {
+            "columnField": "Network",
+            "rowField": "Card",
+            "valueField": "Share of rated power",
+            "emptyValue": "null"
+          }
+        }
+      ],
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ttv-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH u AS MATERIALIZED (\n  SELECT DISTINCT p.cluster FROM gpu_power_samples p WHERE $__timeFilter(p.observed_at)\n), cl AS MATERIALIZED (\n  SELECT u.cluster, coalesce(ttv_network(u.cluster, NULL), 'Network unknown') AS network\n  FROM u\n  WHERE ttv_in_scope(u.cluster, NULL, ARRAY[$net1, $net2]::text[])\n), d AS (\n  SELECT CASE WHEN p.gpu_model = '(unknown)' THEN 'Unknown model' ELSE regexp_replace(p.gpu_model, '^NVIDIA ', '') END AS card, cl.network,\n         sum(p.watts) AS watts, sum(p.gpus) AS gpus, sum(p.rated_draw) AS draw, sum(p.rated_watts) AS rated\n  FROM gpu_power_samples p\n  JOIN cl ON cl.cluster = p.cluster\n  WHERE $__timeFilter(p.observed_at)\n  GROUP BY 1, cl.network\n), cards AS (\n  SELECT d.card, sum(d.gpus) AS weight FROM d GROUP BY d.card\n), nets AS (\n  SELECT DISTINCT d.network FROM d\n)\nSELECT c.card AS \"Card\", n.network AS \"Network\", 100 * d.draw / nullif(d.rated, 0) AS \"Share of rated power\"\nFROM cards c\nCROSS JOIN nets n\nLEFT JOIN d ON d.card = c.card AND d.network = n.network\nORDER BY c.weight DESC, c.card, n.network = 'Network unknown', n.network"
+        }
+      ]
+    },
+    {
+      "type": "table",
+      "id": 6,
+      "title": "Cards by network",
+      "description": "One row per network and card: the GPUs reporting now, the average watts per GPU and the share of rated power over the selected period, and the power those GPUs draw now in kilowatts (kW). 'No rating': no rated power is known for these GPUs. 'No data': no recent reading.",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "ttv-postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 24,
+        "h": 9
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "footer": {
+          "show": false,
+          "reducer": [
+            "sum"
+          ],
+          "countRows": false,
+          "fields": ""
+        },
+        "sortBy": []
+      },
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "auto",
+            "cellOptions": {
+              "type": "auto"
+            },
+            "inspect": false,
+            "filterable": false,
+            "wrapHeaderText": true
+          },
+          "noValue": "No data"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Network"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 160
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Card"
+            },
+            "properties": [
+              {
+                "id": "custom.minWidth",
+                "value": 200
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "GPUs reporting now"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "locale"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "custom.width",
+                "value": 120
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Average watts per GPU (period)"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "watt"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "custom.width",
+                "value": 140
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Share of rated power (period)"
+            },
+            "properties": [
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "custom.width",
+                "value": 140
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Power now"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "kwatt"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "custom.width",
+                "value": 120
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "ttv-postgres"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH u AS MATERIALIZED (\n  SELECT p.cluster FROM gpu_power_samples p\n  WHERE p.observed_at > now() - interval '30 days' OR $__timeFilter(p.observed_at)\n  UNION\n  SELECT cn.cluster FROM cluster_networks cn WHERE cn.updated_at > now() - interval '30 days'\n), cl AS MATERIALIZED (\n  SELECT u.cluster, coalesce(ttv_network(u.cluster, NULL), 'Network unknown') AS network,\n         (SELECT max(p.observed_at) FROM gpu_power_samples p WHERE p.cluster = u.cluster) AS last_at\n  FROM u\n  WHERE ttv_in_scope(u.cluster, NULL, ARRAY[$net1, $net2]::text[])\n), f AS (\n  SELECT cl.*, (cl.last_at >= (SELECT max(started_at) FROM scan_runs WHERE kind = 'engine' AND status IN ('ok', 'partial')) OR cl.last_at > now() - interval '15 minutes') IS TRUE AS fresh\n  FROM cl\n), now_ AS (\n  SELECT f.network, CASE WHEN p.gpu_model = '(unknown)' THEN 'Unknown model' ELSE regexp_replace(p.gpu_model, '^NVIDIA ', '') END AS card, sum(p.gpus) AS gpus, sum(p.watts) AS watts\n  FROM f\n  JOIN gpu_power_samples p ON p.cluster = f.cluster AND p.observed_at = f.last_at\n  WHERE f.fresh\n  GROUP BY 1, 2\n), per AS (\n  SELECT f.network, CASE WHEN p.gpu_model = '(unknown)' THEN 'Unknown model' ELSE regexp_replace(p.gpu_model, '^NVIDIA ', '') END AS card,\n         sum(p.watts) AS watts, sum(p.gpus) AS gpus, sum(p.rated_draw) AS draw, sum(p.rated_watts) AS rated\n  FROM f\n  JOIN gpu_power_samples p ON p.cluster = f.cluster\n  WHERE $__timeFilter(p.observed_at)\n  GROUP BY 1, 2\n), x AS (\n  SELECT coalesce(per.network, n.network) AS network, coalesce(per.card, n.card) AS card,\n         n.gpus AS gpus_now, n.watts AS watts_now, per.watts, per.gpus, per.draw, per.rated\n  FROM per\n  FULL JOIN now_ n ON n.network = per.network AND n.card = per.card\n)\nSELECT x.network AS \"Network\",\n       x.card AS \"Card\",\n       x.gpus_now AS \"GPUs reporting now\",\n       x.watts / x.gpus AS \"Average watts per GPU (period)\",\n       CASE WHEN x.gpus IS NULL THEN NULL\n            WHEN x.rated = 0 THEN 'No rating'\n            ELSE to_char(100 * x.draw / x.rated, 'FM990') || '%' END AS \"Share of rated power (period)\",\n       x.watts_now / 1000 AS \"Power now\"\nFROM x\nORDER BY x.network = 'Network unknown', x.network, coalesce(x.gpus_now, 0) DESC, x.gpus DESC NULLS LAST, x.card"
+        }
+      ]
+    }
+  ]
+}

@@ -16,6 +16,7 @@ from ttv.config import Policy
 from ttv.identity import IdentityConflict
 from ttv.ledger import BucketKey, LastStage, LedgerPlan, OpenInterval
 from ttv.models import CounterSample, SourceStatus
+from ttv.networks import PowerRow
 from ttv.pricing.catalog import CATALOG_VERSION
 from ttv.sources.serverscan import CachedDetail
 
@@ -116,6 +117,19 @@ ON CONFLICT (cluster, namespace, pod, observed_at) DO UPDATE SET
 _LOAD_SAMPLES = """
 SELECT cluster, namespace, pod, holder_ref, observed_at, value, pod_started_at, restarts
 FROM serving_counter_samples WHERE observed_at >= %s ORDER BY observed_at
+"""
+_UPSERT_CLUSTER_NETWORK = """
+INSERT INTO cluster_networks (cluster, network, source, updated_at) VALUES (%s, %s, %s, %s)
+ON CONFLICT (cluster) DO UPDATE SET
+    network = EXCLUDED.network, source = EXCLUDED.source, updated_at = EXCLUDED.updated_at
+"""
+_INSERT_POWER = """
+INSERT INTO gpu_power_samples
+    (observed_at, cluster, gpu_model, gpus, watts, rated_gpus, rated_draw, rated_watts)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+ON CONFLICT (observed_at, cluster, gpu_model) DO UPDATE SET
+    gpus = EXCLUDED.gpus, watts = EXCLUDED.watts, rated_gpus = EXCLUDED.rated_gpus,
+    rated_draw = EXCLUDED.rated_draw, rated_watts = EXCLUDED.rated_watts
 """
 _INSERT_WORKLOAD = """
 INSERT INTO workloads_now (cluster, holder_ref, reason_code, category, kind, runai, stage,
@@ -595,6 +609,65 @@ class PostgresStore:
             )
             for r in await self._all(_LOAD_SAMPLES, (since,))
         ]
+
+    async def load_cluster_networks(self) -> dict[str, str]:
+        """
+        Every cluster's network recorded so far (ADR-0010).
+
+        Returns:
+            dict[str, str]: Cluster → network.
+        """
+        rows = await self._all("SELECT cluster, network FROM cluster_networks")
+        return {r["cluster"]: r["network"] for r in rows}
+
+    async def record_networks_and_power(
+        self,
+        *,
+        clusters: Mapping[str, tuple[str, str]],
+        sites: Mapping[str, str] | None,
+        power: Sequence[PowerRow],
+        prune_before: datetime,
+        now: datetime,
+    ) -> None:
+        """
+        Store this scan's cluster and site networks and GPU power readings, in one transaction.
+
+        Args:
+            clusters (Mapping[str, tuple[str, str]]): Cluster → `(network, source)` found now;
+                clusters not in it keep their recorded network.
+            sites (Mapping[str, str] | None): Every site's network, replacing the table; None
+                (an incomplete server-scan listing) leaves it as it is.
+            power (Sequence[PowerRow]): This scan's readings.
+            prune_before (datetime): Readings older than this are deleted.
+            now (datetime): Scan time.
+        """
+        async with self.conn.transaction():
+            for cluster, (network, source) in sorted(clusters.items()):
+                await self.conn.execute(_UPSERT_CLUSTER_NETWORK, (cluster, network, source, now))
+            if sites is not None:
+                await self.conn.execute("DELETE FROM site_networks")
+                for site, network in sorted(sites.items()):
+                    await self.conn.execute(
+                        "INSERT INTO site_networks (site, network, updated_at) VALUES (%s, %s, %s)",
+                        (site, network, now),
+                    )
+            for r in power:
+                await self.conn.execute(
+                    _INSERT_POWER,
+                    (
+                        r.observed_at,
+                        r.cluster,
+                        r.gpu_model,
+                        r.gpus,
+                        r.watts,
+                        r.rated_gpus,
+                        r.rated_draw,
+                        r.rated_watts,
+                    ),
+                )
+            await self.conn.execute(
+                "DELETE FROM gpu_power_samples WHERE observed_at < %s", (prune_before,)
+            )
 
     async def _upsert_aliases(self, aliases: Mapping[str, str | None], now: datetime) -> None:
         """

@@ -1,8 +1,11 @@
 {{- /*
 Grafana provisioning for a sidecar-based Grafana, rendered byte for byte from the repo's grafana/
-(files/grafana is a link to it; ADR-0007). One ConfigMap per dashboard keeps each under the 1 MiB limit.
+(files/grafana is a link to it; ADR-0007), except that the dashboards' network placeholders become
+grafana.networks (ADR-0010). One ConfigMap per dashboard keeps each under the 1 MiB limit.
 */ -}}
 {{- $g := .Values.grafana -}}
+{{- $net1 := index $g.networks 0 -}}
+{{- $net2 := index $g.networks 1 -}}
 {{- $ns := include "gpu-ttv.grafanaNamespace" . -}}
 {{- if $g.dashboards.enabled }}
 {{- range $path, $_ := .Files.Glob "files/grafana/dashboards/*.json" }}
@@ -20,7 +23,7 @@ metadata:
     {{- toYaml . | nindent 4 }}
   {{- end }}
 data:
-  {{ base $path }}: {{ $.Files.Get $path | toJson }}
+  {{ base $path }}: {{ $.Files.Get $path | replace "@@TTV_NETWORK_1@@" $net1 | replace "@@TTV_NETWORK_2@@" $net2 | toJson }}
 {{- end }}
 {{- end }}
 {{- if $g.datasource.enabled }}

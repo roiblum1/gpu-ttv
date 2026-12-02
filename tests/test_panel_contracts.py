@@ -31,6 +31,7 @@ PAGES = (
     ("POPAI", "ttv-popai"),
     ("Apply", "ttv-apply"),
     ("Machine Learning", "ttv-ml"),
+    ("Power", "ttv-power"),
 )
 PAGE_UIDS = {uid for _, uid in PAGES}
 QUESTIONS = tuple(f"E{n:02d}" for n in range(1, 19))
