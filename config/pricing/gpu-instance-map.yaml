@@ -1,9 +1,10 @@
 # Canonical GPU model (src/ttv/pricing/catalog.py) -> AWS EC2 instance for the On-Demand comparison.
 # exact = same GPU and memory; proxy = comparable GPU, approved by the user; unpriced = never $0.
 # User decisions of 2026-10-31: proxies below approved; size rule kept; V100 16GB stays unpriced.
+# User decision of 2026-11-26: the Tesla P100 16GB is priced like a T4 (proxy).
 # Bump map_version on every change: it is part of every snapshot id (docs/adr/0003-aws-pricing.md).
-map_version: "2026-10-31.2"
-retrieved: "2026-10-31"
+map_version: "2026-11-26.1"
+retrieved: "2026-11-26"
 size_rule: >-
   The smallest size with at least 4 GPUs of the model, so each GPU carries the least host
   (vCPU, RAM) in the per-GPU split and the size matches 4-8 GPU servers. P families sell only
@@ -108,6 +109,16 @@ entries:
     sources: [https://docs.aws.amazon.com/ec2/latest/instancetypes/pg.html]
 
   # --- proxy: approved by the user on 2026-10-31 -----------------------------------------------
+  - gpu_model: NVIDIA Tesla P100 16GB
+    kind: proxy
+    instance_type: g4dn.12xlarge
+    instance_gpus: 4
+    confidence: low
+    reason: >-
+      No EC2 instance has ever had a P100. Approved by the user on 2026-11-26: valued at the T4
+      rate, AWS's cheapest data-centre GPU, with similar 32-bit compute (P100 9.3 TFLOPS, T4 8.1)
+      but newer and more capable, so the value is a low comparison, not a match.
+    sources: [https://docs.aws.amazon.com/ec2/latest/instancetypes/ac.html]
   - gpu_model: NVIDIA A10 24GB
     kind: proxy
     instance_type: g5.12xlarge
@@ -167,9 +178,6 @@ entries:
     kind: unpriced
     reason: Memory size not reported, and only the 32GB V100 has a documented AWS instance.
   - gpu_model: NVIDIA Tesla P100 12GB
-    kind: unpriced
-    reason: No EC2 instance type with this GPU (ac.html, pg.html).
-  - gpu_model: NVIDIA Tesla P100 16GB
     kind: unpriced
     reason: No EC2 instance type with this GPU (ac.html, pg.html).
   - gpu_model: NVIDIA Tesla P100 (memory unknown)

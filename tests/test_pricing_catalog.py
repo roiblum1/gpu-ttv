@@ -60,7 +60,8 @@ def test_instance_map_covers_every_catalogue_model_once() -> None:
 
 
 def test_proxies_are_only_the_user_approved_ones() -> None:
-    # Approved 2026-10-31 (docs/adr/0003-aws-pricing.md); a new proxy must be approved first.
+    # Approved 2026-10-31 and 2026-11-26 (P100 16GB as a T4; docs/adr/0003-aws-pricing.md).
+    # A new proxy must be approved first.
     proxies = [e.gpu_model for e in load_instance_map().entries if e.kind is MappingKind.PROXY]
     assert sorted(proxies) == [
         "NVIDIA A10 24GB",
@@ -68,6 +69,7 @@ def test_proxies_are_only_the_user_approved_ones() -> None:
         "NVIDIA H100 (memory unknown)",
         "NVIDIA H100 94GB",
         "NVIDIA H100 NVL 94GB",
+        "NVIDIA Tesla P100 16GB",
     ]
 
 

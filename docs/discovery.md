@@ -606,7 +606,7 @@ Instance facts are `documented` from AWS's instance-type specifications, retriev
 
 All proxies were approved by the user on 2026-10-31.
 
-Unpriced, with the reason recorded in the snapshot: every AMD Instinct model (EC2 has none), A16, A30, A40, A2, L40 (G6e is the L40S), A800, H800, Quadro RTX 6000/8000, Tesla P100, Tesla V100 16GB (p3 is no longer in AWS's specification pages, although the price list still prices it at $3.06/GPU-h), and the `(memory unknown)` families of P100, V100 and A800. Raw models outside the catalogue (e.g. `NVIDIA RTX A6000`) have no canonical name and are unpriced.
+Unpriced, with the reason recorded in the snapshot: every AMD Instinct model (EC2 has none), A16, A30, A40, A2, L40 (G6e is the L40S), A800, H800, Quadro RTX 6000/8000, Tesla P100 12GB (the P100 16GB is priced as a T4 since 2026-11-26, ADR-0003), Tesla V100 16GB (p3 is no longer in AWS's specification pages, although the price list still prices it at $3.06/GPU-h), and the `(memory unknown)` families of P100, V100 and A800. Raw models outside the catalogue (e.g. `NVIDIA RTX A6000`) have no canonical name and are unpriced.
 
 Snapshot file: `config/pricing/snapshots/aws-ec2-ondemand-us-east-1-20261029T175634Z-map-2026-10-31.2.json`, content sha256 `e51c649cbfa1e73197cfc3c7e4e5d8037c6f48740253b6fbb9be5e042eebf901`. Parsed with `ttv-pricing capture --region us-east-1 --from-file` from the same raw download as map .1 (raw sha256 unchanged), which it supersedes. Map .1 was never used outside the lab.
 

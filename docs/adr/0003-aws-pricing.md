@@ -43,6 +43,9 @@ The per-GPU rate **allocates the whole instance price, including the host's CPUs
 | `NVIDIA Tesla V100 16GB` | unpriced: AWS's current specification pages no longer document p3 | `p3.8xlarge` ($3.06/GPU-h in the price list) if the price list alone is accepted as evidence |
 | `NVIDIA B300 288GB` (added on request) | exact: `p6-b300.48xlarge`, 8 x B300 (268 GiB = 288 GB each) | — |
 | Proxy `NVIDIA H100 NVL 94GB` and `NVIDIA H100 94GB` (inventory "H100 95GB"; added on request) | `p5.48xlarge` (H100 SXM 80GB, the only H100 on EC2) | unpriced |
+| Proxy `NVIDIA Tesla P100 16GB` (approved 2026-11-26) | `g4dn.12xlarge` (T4, $0.978/GPU-h): AWS has never had a P100; the T4 is its cheapest data-centre GPU with similar 32-bit compute, so the value is low, not inflated | unpriced; `p3.8xlarge` (V100 16GB, $3.06/GPU-h) |
+
+**Snapshot of 2026-11-26** (`aws-ec2-ondemand-us-east-1-20261124T231417Z-map-2026-11-26.1`, AWS list published 2026-11-24, map `2026-11-26.1`): captured for the P100 proxy. Every other rate equals the 2026-10-29 list. The older snapshot stays for historical valuation. The P100 12GB and the memory-unknown P100 stay unpriced.
 
 ### Snapshots: immutable, dated, offline
 
