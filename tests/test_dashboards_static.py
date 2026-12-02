@@ -288,16 +288,52 @@ def test_only_time_range_and_the_network_dropdowns_to_choose(uid: str) -> None:
     assert dashboard["editable"] is False
 
 
+NETWORK_COLOURS = {"@@TTV_NETWORK_1@@": "blue", "@@TTV_NETWORK_2@@": "orange"}
+
+
+def network_colours(panel: dict[str, Any]) -> dict[str, str]:
+    """
+    The fixed colour a panel gives each network placeholder.
+
+    Args:
+        panel (dict[str, Any]): A dashboard panel.
+
+    Returns:
+        dict[str, str]: Placeholder → colour name, for overrides matching a placeholder by name.
+    """
+    return {
+        o["matcher"]["options"]: p["value"]["fixedColor"]
+        for o in panel.get("fieldConfig", {}).get("overrides", [])
+        if o["matcher"]["id"] == "byName" and o["matcher"]["options"] in NETWORK_TOKENS
+        for p in o["properties"]
+        if p["id"] == "color"
+    }
+
+
 @by_page
-def test_network_names_only_in_the_dropdowns(uid: str) -> None:
-    """The chart's network placeholders appear only in the dropdowns' label, All value and query."""
+def test_network_names_only_in_the_dropdowns_and_network_colours(uid: str) -> None:
+    """The chart's network placeholders appear only in the dropdowns and the networks' colours."""
     dashboard = json.loads(json.dumps(DASHBOARDS[uid]))
     for var in dashboard["templating"]["list"]:
         for key in ("label", "allValue", "query", "definition"):
             var.pop(key)
+    for panel in iter_panels(dashboard):
+        overrides = panel.get("fieldConfig", {}).get("overrides", [])
+        overrides[:] = [o for o in overrides if o["matcher"].get("options") not in NETWORK_TOKENS]
     text = json.dumps(dashboard)
     assert not [t for t in NETWORK_TOKENS if t in text]
     assert not re.search(r"@@\w+@@", text)
+
+
+def test_each_network_has_its_own_colour_on_every_power_chart() -> None:
+    """Colours by name hash can land both networks on one hue, so each network gets a fixed one."""
+    panels = list(iter_panels(DASHBOARDS["ttv-power"]))
+    modes = {p["id"]: p["fieldConfig"]["defaults"].get("color", {}).get("mode", "") for p in panels}
+    by_network = [p for p in panels if "by-name" in modes[p["id"]]]
+    assert [p["id"] for p in by_network] == [3, 4, 5]
+    for panel in by_network:
+        assert network_colours(panel) == NETWORK_COLOURS, panel["title"]
+    assert len(set(NETWORK_COLOURS.values())) == 2
 
 
 @by_page

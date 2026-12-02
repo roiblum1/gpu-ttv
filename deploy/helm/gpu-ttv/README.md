@@ -104,7 +104,7 @@ grafana:
 - **Names.** Each name must equal an install's `TTV_NETWORK`, an import's `network`, a `network` label value on the forwarded metrics, or a `network:` value in the clusters file. With a name that matches no data, its dropdown lists only clusters of unknown network, and clusters of the unnamed network show in both dropdowns marked "(network <their name>)".
 - **Order.** The first name is the first dropdown.
 - **What the chart checks.** Exactly two names, different from each other. Each name starts with a letter or digit and holds only letters, digits, `_`, `.` and `-`, at most 63 characters, because it is written into the dashboards' SQL and JSON.
-- **How.** The dashboard files carry the placeholders `@@TTV_NETWORK_1@@` and `@@TTV_NETWORK_2@@` in the two dropdowns only; `templates/grafana.yaml` replaces them. Mounting `grafana/dashboards/` without the chart needs the same replacement (`grafana/README.md`, "Install").
+- **How.** The dashboard files carry the placeholders `@@TTV_NETWORK_1@@` and `@@TTV_NETWORK_2@@` in the two dropdowns and in the power charts' colours (first network blue, second orange) only; `templates/grafana.yaml` replaces them. Mounting `grafana/dashboards/` without the chart needs the same replacement (`grafana/README.md`, "Install").
 
 ## Upgrading from 0.4.x
 
