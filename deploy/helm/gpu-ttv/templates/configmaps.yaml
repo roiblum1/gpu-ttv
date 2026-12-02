@@ -7,7 +7,7 @@ metadata:
     {{- include "gpu-ttv.labels" . | nindent 4 }}
 data:
   policy.yaml: {{ include "gpu-ttv.policy" . | quote }}
-{{- if .Values.clusters }}
+{{- if or .Values.clusters .Values.imports }}
 ---
 apiVersion: v1
 kind: ConfigMap

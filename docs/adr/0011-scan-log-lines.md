@@ -28,7 +28,9 @@ Every scan, **dry run included** (logging is not a write), the engine writes the
 **`scan.waste`**: one line per network.
 - `gpus`, split into `in_use`, `wasted`, `no_data` and `not_counted`.
 - `by_team`: wasted GPUs per team.
-- Servers not in a cluster take their site's network, as on the dashboards.
+- A row takes its cluster's network, else its server's own (ADR-0012), else, for a server not in a cluster, its site's, as on the dashboards.
+
+In network1 the lines also cover the servers, workloads and power imported from network2 (ADR-0012), labelled `network2`; network2's own install logs its own lines in network2.
 
 The lines describe what the scan saw. Requests are counts of `vllm:request_success_total` rises (ADR-0009). They never carry prompt content, request IDs or user IDs. The ledger stays the source of every GPU-hour; the lines carry no GPU-hours and no money.
 

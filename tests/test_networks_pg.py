@@ -6,14 +6,17 @@ Needs `TTV_TEST_DSN`; skipped otherwise. Cluster snapshots are synthetic (fixtur
 from __future__ import annotations
 
 from datetime import timedelta
+from pathlib import Path
+from typing import LiteralString, cast
 
 import pytest
 
-from conftest import DSN, T0, server
+from conftest import DSN, MIGRATIONS, T0, server
 from test_engine_clusters_pg import CLUSTER, NODE, FakeKube, FakeThanos, conn, installed, kube
 from test_engine_pg import Clock, FakeSource, rows
-from ttv.config import Policy
-from ttv.engine import ClusterSources, Engine
+from test_imports_engine import FakeHandoffs, at, down
+from ttv.config import ImportConnection, Policy
+from ttv.engine import ClusterSources, Engine, ImportSource
 from ttv.metrics import EngineMetrics
 from ttv.models import GpuPowerNow, ServerScanServer, ThanosSnapshot
 from ttv.store import PostgresStore
@@ -161,3 +164,101 @@ async def test_configured_network_wins_and_dry_run_writes_nothing(
     assert await rows(store, "SELECT network, source FROM cluster_networks") == [
         {"network": "network1", "source": "config"}
     ]
+
+
+async def test_network2_results_land_in_network1s_database_then_turn_unknown(
+    store: PostgresStore, policy: Policy, tmp_path: Path
+) -> None:
+    """ADR-0012: imported servers get intervals, workloads, power and their own network."""
+    await store.sync_objectives(policy)
+    source, clock = FakeSource(), Clock()
+    source.answers = [[server()]] * 4
+    conn_ = ImportConnection(
+        network="network2", thanos_url="https://thanos.test", token_file=tmp_path / "t"
+    )
+    e = Engine(
+        policy=policy,
+        source=source,
+        store=store,
+        metrics=EngineMetrics(),
+        dry_run=False,
+        unknown_grace_scans=2,
+        tombstone_after=timedelta(hours=24),
+        network="network1",
+        imports=[ImportSource(conn_, FakeHandoffs(at(0), down(), down()))],
+        clock=clock,
+    )
+    await e.run_once()
+
+    assert await rows(store, "SELECT asset_id, network, source FROM asset_networks ORDER BY 1") == [
+        {"asset_id": "cisco:cis0001", "network": "network1", "source": "local"},
+        {"asset_id": "cisco:n2a", "network": "network2", "source": "import"},
+        {"asset_id": "dell:n2b", "network": "network2", "source": "import"},
+    ], "the CPU server has no GPUs, so no asset row and no network row"
+    assert await rows(store, "SELECT cluster, network, source FROM cluster_networks") == [
+        {"cluster": "net2-a", "network": "network2", "source": "import"}
+    ]
+    await store.conn.execute("INSERT INTO site_networks VALUES ('site-b', 'network1', now())")
+    scopes = await rows(
+        store,
+        "SELECT asset_id, reason_code, gpus, stage_entered_at,"
+        " ttv_scope(coalesce(cluster, evidence ->> 'cluster', evidence ->> 'cluster_name',"
+        " '(no cluster)'), asset_id) AS scope"
+        " FROM capacity_intervals WHERE ended_at IS NULL ORDER BY asset_id, reason_code",
+    )
+    assert [(r["asset_id"], r["reason_code"], r["gpus"], r["scope"]) for r in scopes] == [
+        ("cisco:cis0001", "NOT_IN_CLUSTER", 8, "network1/(no cluster)"),
+        ("cisco:n2a", "NO_WORKLOAD", 6, "network2/net2-a"),
+        ("cisco:n2a", "SERVING_IN_USE", 2, "network2/net2-a"),
+        ("dell:n2b", "NOT_IN_CLUSTER", 8, "network2/(no cluster)"),
+    ], "a server's own network wins over a site of the same name in the other network"
+    assert scopes[-1]["stage_entered_at"] == T0 - timedelta(days=9), "network2's stage clock"
+    assert {r["holder_ref"] for r in await rows(store, "SELECT * FROM workloads_now")} == {
+        "team-a/LLMInferenceService/qwen",
+        "team-b/TrainingWorkload/ft",
+    }
+    assert await rows(store, "SELECT observed_at, cluster, watts FROM gpu_power_samples") == [
+        {"observed_at": T0, "cluster": "net2-a", "watts": 2800.0}
+    ]
+    assert {
+        r["milestone"]
+        for r in await rows(store, "SELECT milestone FROM milestones WHERE asset_id = 'cisco:n2a'")
+    } == {"first_seen", "in_serverscan", "node_ready"}
+
+    for _ in range(2):
+        clock.now += timedelta(minutes=5)
+        await e.run_once()
+    stale = await rows(
+        store,
+        "SELECT asset_id, category, reason_code, gpus FROM capacity_intervals"
+        " WHERE ended_at IS NULL AND asset_id <> 'cisco:cis0001' ORDER BY asset_id",
+    )
+    assert stale == [
+        {"asset_id": "cisco:n2a", "category": "UNKNOWN", "reason_code": "SOURCE_STALE", "gpus": 8},
+        {"asset_id": "dell:n2b", "category": "UNKNOWN", "reason_code": "SOURCE_STALE", "gpus": 8},
+    ]
+    assert await rows(store, "SELECT * FROM workloads_now") == []
+    assert len(await rows(store, "SELECT * FROM gpu_power_samples")) == 1
+    assert await rows(
+        store,
+        "SELECT DISTINCT ttv_network(evidence ->> 'cluster_name', asset_id) AS n"
+        " FROM capacity_intervals WHERE ended_at IS NULL AND asset_id <> 'cisco:cis0001'",
+    ) == [{"n": "network2"}]
+
+
+async def test_the_upgrade_lets_the_grafana_reader_read_server_networks(
+    store: PostgresStore,
+) -> None:
+    """Migration 0009 copies cluster_networks' SELECT grants, so ttv_network keeps working."""
+    await store.conn.execute(
+        "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'ttv_test_reader')"
+        " THEN CREATE ROLE ttv_test_reader; END IF; END $$"
+    )
+    await store.conn.execute("REVOKE ALL ON asset_networks FROM ttv_test_reader")
+    await store.conn.execute("GRANT SELECT ON cluster_networks TO ttv_test_reader")
+    migration = (MIGRATIONS / "0009_asset_networks.sql").read_text()
+    await store.conn.execute(cast(LiteralString, migration))  # repo-owned SQL, run again
+    assert await rows(
+        store,
+        "SELECT has_table_privilege('ttv_test_reader', 'asset_networks', 'SELECT') AS ok",
+    ) == [{"ok": True}]

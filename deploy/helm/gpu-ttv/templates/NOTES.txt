@@ -21,6 +21,11 @@ WARNING: policy is empty, so the example policy (provisional I1 objectives, exam
 
 WARNING: serverscan.url is still the example placeholder.
 {{- end }}
+{{- if and (has (toString .Values.settings.TTV_EXPORT | lower) (list "true" "1" "yes" "on")) (not .Values.serviceMonitor.enabled) }}
+
+WARNING: TTV_EXPORT is on but serviceMonitor.enabled is false, so nothing scrapes the ttv_export_*
+metrics for the other network unless you scrape /metrics/ yourself (ADR-0012).
+{{- end }}
 {{- if not .Values.database.existingSecret }}
 
 No database.existingSecret: the engine stores nothing (not even scan runs).

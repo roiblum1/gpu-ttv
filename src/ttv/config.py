@@ -473,12 +473,88 @@ class ClusterConnection(BaseModel):
         return token
 
 
+NETWORK_NAME = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$"
+
+
+class ImportConnection(BaseModel):
+    """
+    Where another network's forwarded `ttv_export_*` results are read (ADR-0012).
+
+    Attributes:
+        network (str): The sending network, equal to the `network_label` value on its series.
+        thanos_url (str): Thanos querier (or Prometheus) holding the forwarded metrics.
+        token_file (Path): Reader token for it.
+        thanos_ca_bundle (Path | None): Its CA bundle; None uses the default trust store.
+        thanos_insecure_skip_tls_verify (bool): Skip TLS verification (off by default).
+        network_label (str): Label the forwarding adds to say which network a series came from.
+        max_age (timedelta): The sender's scan time must move within this, else the import fails.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    network: str = Field(pattern=NETWORK_NAME)
+    thanos_url: str = Field(pattern=r"^https://")
+    token_file: Path
+    thanos_ca_bundle: Path | None = None
+    thanos_insecure_skip_tls_verify: bool = False
+    network_label: str = Field(default="network", pattern=r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+    max_age: timedelta = timedelta(minutes=15)
+
+    @field_validator("max_age", mode="before")
+    @classmethod
+    def _parse_max_age(cls, value: Any) -> timedelta:
+        """
+        Accept `15m`-style durations.
+
+        Args:
+            value (Any): The raw value.
+
+        Returns:
+            timedelta: The duration.
+        """
+        return parse_duration(value)
+
+    @model_validator(mode="after")
+    def _one_trust(self) -> ImportConnection:
+        """
+        Refuse a CA bundle together with skipping verification, which would ignore it.
+
+        Returns:
+            ImportConnection: This connection.
+
+        Raises:
+            ValueError: If both are set.
+        """
+        if self.thanos_insecure_skip_tls_verify and self.thanos_ca_bundle:
+            raise ValueError(
+                f"import {self.network}: set thanos_ca_bundle or "
+                "thanos_insecure_skip_tls_verify, not both"
+            )
+        return self
+
+    def token(self) -> str:
+        """
+        Read the bearer token from its mounted file (re-read every scan, so rotation works).
+
+        Returns:
+            str: The token, stripped.
+
+        Raises:
+            ValueError: If the file is empty.
+        """
+        token = self.token_file.read_text().strip()
+        if not token:
+            raise ValueError(f"import {self.network}: token file {self.token_file} is empty")
+        return token
+
+
 class ClustersFile(BaseModel):
-    """The clusters file: one connection per observed target cluster."""
+    """The clusters file: observed target clusters, and other networks' results to import."""
 
     model_config = ConfigDict(extra="forbid")
 
     clusters: list[ClusterConnection] = []
+    imports: list[ImportConnection] = []
 
     @model_validator(mode="after")
     def _unique_names(self) -> ClustersFile:
@@ -494,7 +570,32 @@ class ClustersFile(BaseModel):
         names = [c.name for c in self.clusters]
         if len(names) != len(set(names)):
             raise ValueError(f"duplicate cluster names in clusters file: {names}")
+        networks = [i.network for i in self.imports]
+        if len(networks) != len(set(networks)):
+            raise ValueError(f"duplicate import networks in clusters file: {networks}")
         return self
+
+
+def load_imports(path: Path | None, network: str | None) -> list[ImportConnection]:
+    """
+    Load the clusters file's `imports` (ADR-0012).
+
+    Args:
+        path (Path | None): YAML clusters file; None imports nothing.
+        network (str | None): This install's `TTV_NETWORK`, which no import may name.
+
+    Returns:
+        list[ImportConnection]: The imports.
+
+    Raises:
+        ValueError: If an import names this install's own network.
+    """
+    if path is None:
+        return []
+    imports = ClustersFile.model_validate(yaml.safe_load(path.read_text()) or {}).imports
+    if network and any(i.network == network for i in imports):
+        raise ValueError(f"imports: {network} is this install's own network (TTV_NETWORK)")
+    return imports
 
 
 def load_clusters(path: Path | None, policy: Policy) -> list[ClusterConnection]:
@@ -530,6 +631,8 @@ class Settings(BaseSettings):
     present-day snapshot id (unset: the latest published), which is also the rollback (ADR-0003).
     `power_history` is how long the per-scan GPU power readings are kept (ADR-0010);
     `scan_log` logs each workload, power and waste per network every scan (ADR-0011).
+    `network` names this install's network and `export` publishes its results as
+    `ttv_export_*` metrics for another network to import (ADR-0012).
     """
 
     model_config = SettingsConfigDict(env_prefix="TTV_", env_file=".env", extra="ignore")
@@ -547,6 +650,8 @@ class Settings(BaseSettings):
     scan_interval_seconds: int = Field(default=300, ge=30)
     power_history: timedelta = timedelta(days=400)
     scan_log: bool = True
+    network: str | None = Field(default=None, pattern=NETWORK_NAME)
+    export: bool = False
     detail_ttl: timedelta = timedelta(hours=6)
     detail_max_per_scan: int = Field(default=1000, ge=1)
     detail_concurrency: int = Field(default=8, ge=1, le=64)
@@ -557,11 +662,11 @@ class Settings(BaseSettings):
     api_host: str = "0.0.0.0"  # noqa: S104 — serves inside a container; exposure is decided by the Service
     api_port: int = 8080
 
-    @field_validator("pricing_snapshot", mode="before")
+    @field_validator("pricing_snapshot", "network", mode="before")
     @classmethod
     def _blank_is_unset(cls, value: Any) -> Any:
         """
-        Treat an empty `TTV_PRICING_SNAPSHOT` as unset.
+        Treat an empty `TTV_PRICING_SNAPSHOT` or `TTV_NETWORK` as unset.
 
         Args:
             value (Any): The raw value.

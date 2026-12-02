@@ -26,8 +26,20 @@ clusters:
     # dcgm_pod_label: exported_pod         # D3
     # dcgm_namespace_label: exported_namespace
     # dcgm_model_label: modelName
-    # Network of this cluster (ADR-0010): set it, or leave it out to read it from network_label on the
-    # cluster's DCGM series (e.g. the label added where metrics are forwarded between networks). It must
-    # equal one of the chart's grafana.networks names, or the dashboards show the cluster's network as unknown.
+    # Network of this cluster (ADR-0010): defaults to TTV_NETWORK (ADR-0012); else set it, or leave it out to
+    # read it from network_label on the cluster's DCGM series. It must equal one of the chart's
+    # grafana.networks names, or the dashboards show the cluster's network as unknown.
     # network: network1
     # network_label: network
+
+# Other networks whose results this install imports (ADR-0012). Only metrics cross between the networks:
+# the other network's install publishes ttv_export_* (TTV_EXPORT=true) and its forwarding adds `network`.
+# Point thanos_url at the Thanos querier (or Prometheus) here that holds those forwarded metrics.
+# imports:
+#   - network: network2                   # = the network_label value on the forwarded series
+#     thanos_url: https://thanos-querier-openshift-monitoring.apps.monitoring.example.internal
+#     token_file: /var/run/secrets/ttv/imports/network2/token   # a reader token for that Thanos
+#     thanos_ca_bundle: /etc/pki/ttv/ca-bundle.pem
+#     # thanos_insecure_skip_tls_verify: false
+#     # network_label: network
+#     # max_age: 15m                        # the sender's scan time must move within this

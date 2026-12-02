@@ -7,19 +7,29 @@ import asyncio
 import json
 import sys
 from datetime import UTC, datetime, timedelta
+from importlib.metadata import PackageNotFoundError, version
 
 import structlog
 import uvicorn
 
 from ttv.api import create_app
-from ttv.config import ClusterConnection, Policy, Settings, load_clusters, load_policy
-from ttv.engine import ClusterSources, Engine
+from ttv.config import (
+    ClusterConnection,
+    Policy,
+    Settings,
+    load_clusters,
+    load_imports,
+    load_policy,
+)
+from ttv.engine import ClusterSources, Engine, ImportSource
+from ttv.export import ExportCollector
 from ttv.logs import configure_logging
 from ttv.metrics import EngineMetrics
 from ttv.pricing.catalog import canonical_gpu_model
 from ttv.pricing.importer import prepare_pricing
 from ttv.sources.kube import KubeSource
 from ttv.sources.pod_metrics import PodMetricsSource
+from ttv.sources.remote import RemoteResults
 from ttv.sources.serverscan import DetailCache, InMemoryDetailCache, ServerScanSource
 from ttv.sources.thanos import ThanosSource
 from ttv.store import MIGRATIONS, PostgresStore
@@ -65,6 +75,7 @@ async def _run(args: argparse.Namespace) -> int:
         return 2
     policy = load_policy(settings.policy_file)
     clusters = load_clusters(settings.clusters_file, policy)
+    imports = load_imports(settings.clusters_file, settings.network)
     if args.print_config:
         print(
             json.dumps(
@@ -72,6 +83,7 @@ async def _run(args: argparse.Namespace) -> int:
                     "settings": settings.redacted(),
                     "policy": policy.model_dump(mode="json"),
                     "clusters": [c.model_dump(mode="json") for c in clusters],
+                    "imports": [i.model_dump(mode="json") for i in imports],
                 },
                 indent=2,
             )
@@ -117,11 +129,19 @@ async def _run(args: argparse.Namespace) -> int:
         cache=cache,
     )
     cluster_sources = _cluster_sources(settings, policy, clusters)
+    import_sources = [
+        ImportSource(i, RemoteResults(i, timeout_seconds=settings.cluster_timeout_seconds))
+        for i in imports
+    ]
+    metrics = EngineMetrics()
+    exporter = ExportCollector(_release()) if settings.export else None
+    if exporter:
+        metrics.registry.register(exporter)
     engine = Engine(
         policy=policy,
         source=source,
         store=store,
-        metrics=EngineMetrics(),
+        metrics=metrics,
         dry_run=settings.dry_run,
         unknown_grace_scans=settings.unknown_grace_scans,
         tombstone_after=settings.tombstone_after,
@@ -130,12 +150,18 @@ async def _run(args: argparse.Namespace) -> int:
         pricing=pricing,
         power_history=settings.power_history,
         scan_log=settings.scan_log,
+        network=settings.network,
+        exporter=exporter,
+        imports=import_sources,
     )
     log.info(
         "engine.start",
         dry_run=engine.dry_run,
         policy_version=policy.policy_version,
         database=bool(store),
+        network=settings.network,
+        export=bool(exporter),
+        imports=[i.network for i in imports],
         clusters=[c.conn.name for c in cluster_sources],
         unobserved_targets=sorted(policy.target_clusters - {c.name for c in clusters}),
     )
@@ -168,8 +194,23 @@ async def _run(args: argparse.Namespace) -> int:
             await c.thanos.aclose()
             if c.pod_metrics:
                 await c.pod_metrics.aclose()
+        for i in import_sources:
+            await i.fetcher.aclose()
         if store:
             await store.close()
+
+
+def _release() -> str:
+    """
+    This release's version, for `ttv_export_info`.
+
+    Returns:
+        str: The installed package version, or `unknown`.
+    """
+    try:
+        return version("gpu-ttv")
+    except PackageNotFoundError:
+        return "unknown"
 
 
 def _cluster_sources(

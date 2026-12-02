@@ -1,6 +1,6 @@
 # ADR-0010: Two networks: a cluster filter per network, and their GPU power compared
 
-- **Status:** accepted 2026-12-02 by the user. Extends ADR-0009 (dashboards) and discovery D13 (GPU power).
+- **Status:** accepted 2026-12-02 by the user. Extends ADR-0009 (dashboards) and discovery D13 (GPU power). Amended the same day by [ADR-0012](0012-network-handoff-over-metrics.md): only metrics cross between the networks, so each network runs its own install, `TTV_NETWORK` names it, and network2's results reach network1 as metrics. The dropdowns and the power page below stay.
 - **Context:** the user runs two separate networks for two groups of customers. Until now every page showed both networks as one pool.
 - **Code:** `src/ttv/networks.py`, `src/ttv/sources/thanos.py` (the `gpus` query), `src/ttv/engine.py` (`_networks_and_power`, `_record_networks`), `migrations/0008_networks_and_power.sql`, `grafana/dashboards/` (the two dropdowns and `ttv-power`), `deploy/helm/gpu-ttv/` (`grafana.networks`). Tests: `tests/test_networks.py`, `tests/test_networks_pg.py`, `tests/test_thanos_source.py`, the dashboard tests.
 

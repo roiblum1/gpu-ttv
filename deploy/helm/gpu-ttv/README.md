@@ -12,7 +12,7 @@ Evidence: `fixture-tested`, and `lab-tested` by an install and upgrade of chart 
 | --- | --- | --- |
 | Deployment + Service `<release>-engine` | always | 1 replica (more wait behind the leader lock), `Recreate`, startup/liveness `/healthz`, readiness `/readyz`, port 8080 |
 | ServiceMonitor | `serviceMonitor.enabled` | scrapes `/metrics/` |
-| ConfigMaps `-policy`, `-clusters` | policy always; clusters when set | a change restarts the engine |
+| ConfigMaps `-policy`, `-clusters` | policy always; clusters when `clusters` or `imports` is set | a change restarts the engine |
 | NetworkPolicy `<release>-engine` | `networkPolicy.enabled` (default) | engine port from the listed peers; egress only if `networkPolicy.egress` is set |
 | ServiceAccount | `serviceAccount.create` | no token mounted, no RBAC bound |
 | Grafana ConfigMaps | `grafana.dashboards/datasource/alerting.enabled` | sidecar labels; rendered from the repo's `grafana/` through `files/grafana` (a link, no copy), with the network names of `grafana.networks` |
@@ -30,8 +30,10 @@ The chart contains no Secret: every credential is an existing Secret you create,
 | `caBundle.configMap` / `key` | internal CA bundle, mounted at `/etc/pki/ttv` |
 | `policy` | the business policy (schema: `config/policy.example.yaml`); empty uses the example |
 | `clusters[]` | `config/clusters.yaml` entries plus `tokenSecret` (keys `token`, `ca.crt`); names must be policy targets |
+| `imports[]` | another network's results to read from the metrics forwarded here, plus `tokenSecret` (key `token`); see "Two networks" below |
 | `clusters[].thanos_insecure_skip_tls_verify` | `true` skips TLS verification of that cluster's Thanos route only, e.g. while its certificate is expired; off by default, not with `thanosCaKey` or `thanos_ca_bundle`, and the engine logs `thanos.tls_verification_disabled` |
 | `settings` | other `TTV_*` scalars; `values.schema.json` lists the allowed names (see `.env.example`) |
+| `settings.TTV_NETWORK`, `settings.TTV_EXPORT` | this install's network; `"true"` publishes its results as `ttv_export_*` metrics (the sending network only) |
 | `pricing.snapshotsConfigMap` | price snapshots to import instead of the image's (`TTV_PRICING_DIR`) |
 | `grafana.networks` | the two networks' names, default `[network1, network2]`; see "Two networks" below |
 | `grafana.*` | sidecar provisioning; set `grafana.alerting.notifications: false` in a shared Grafana (ADR-0006) |
@@ -45,9 +47,52 @@ helm lint deploy/helm/gpu-ttv -f values-production.yaml
 helm template gpu-ttv deploy/helm/gpu-ttv -n gpu-ttv -f values-production.yaml > rendered.yaml   # review it
 ```
 
-`deploy/helm/gpu-ttv/ci/full-values.yaml` switches every optional part on with synthetic names; `tests/test_helm_charts.py` renders it and the defaults and checks: no RBAC write verb, every image by digest, `TTV_DRY_RUN` true by default, no Secret data, Grafana files identical to `grafana/` apart from the network names, every `TTV_*` variable a real setting, generated config files that load in the engine, a refusal of the removed `collector` values and DC stage, and a refusal of network names that are equal or not safe in SQL.
+`deploy/helm/gpu-ttv/ci/full-values.yaml` switches every optional part on with synthetic names; `tests/test_helm_charts.py` renders it and the defaults and checks: no RBAC write verb, every image by digest, `TTV_DRY_RUN` true by default, no Secret data, Grafana files identical to `grafana/` apart from the network names, every `TTV_*` variable a real setting, generated config files that load in the engine, a refusal of the removed `collector` values and DC stage, a refusal of network names that are equal or not safe in SQL, imports rendered with their Secret files, and a refusal of imports without a Secret, listed twice, naming this install's own network, or with both a CA and `thanos_insecure_skip_tls_verify`.
 
 ## Two networks
+
+Each network runs its own gpu-ttv, with its own server-scan, clusters and Postgres ([ADR-0012](../../../docs/adr/0012-network-handoff-over-metrics.md)). Only metrics cross between the networks, from network2 to network1. Network1 is the monitoring network: its Grafana shows both networks.
+
+### Network2: the sending install
+
+```yaml
+serverscan:
+  url: https://server-scan.network2.example.internal   # network2's own server-scan
+database:
+  existingSecret: ttv-database                         # network2's own Postgres
+clusters: []                                           # network2's clusters only
+settings:
+  TTV_NETWORK: network2
+  TTV_EXPORT: "true"
+serviceMonitor:
+  enabled: true
+```
+
+- With `TTV_EXPORT` on, the engine publishes each scan's results on `/metrics/` as `ttv_export_*` series, in dry run too. The ServiceMonitor has them scraped.
+- Your existing forwarding must carry the `ttv_export_*` series to network1 and add the `network` label to them, as it does for other metrics. If it forwards only listed metric names, add `ttv_export_.*`.
+- Grafana is optional here. Network1's pages show network2 too.
+
+### Network1: the monitoring install
+
+```yaml
+settings:
+  TTV_NETWORK: network1
+imports:
+  - network: network2
+    thanos_url: https://thanos-querier-openshift-monitoring.apps.monitoring.example.internal
+    tokenSecret: ttv-import-network2   # key "token": a reader token for that Thanos
+grafana:
+  networks: [network1, network2]
+```
+
+- `thanos_url` is the Thanos or Prometheus in network1 that holds network2's forwarded metrics. The token must be allowed to query it. On OpenShift's Thanos querier, that is a ServiceAccount bound to `cluster-monitoring-view`.
+- The Secret is mounted at `/var/run/secrets/ttv/imports/<network>`. Optional keys: `tokenKey` (default `token`), `thanosCaKey` (a CA in the same Secret; default: `caBundle` when set), `thanos_insecure_skip_tls_verify`, `network_label` (default `network`) and `max_age` (default `15m`).
+- If network2's series are missing, or its scan time has not moved for `max_age`, the import fails. After `TTV_UNKNOWN_GRACE_SCANS` failed scans, network2's servers show "No data", never zero.
+- **Cluster names must differ between the networks.** The engine refuses an import that has a cluster with the name of a network1 cluster. A server that both server-scans list keeps network1's record.
+- **What the chart checks.** Each import has `network`, `thanos_url` and `tokenSecret`. A network is listed once, and not as this install's `TTV_NETWORK`. `thanosCaKey` and `thanos_insecure_skip_tls_verify` are not set together.
+- With `networkPolicy.egress` set, add a rule for each import's Thanos.
+
+### The network dropdowns
 
 The dashboards filter by network ([ADR-0010](../../../docs/adr/0010-two-networks.md)). Every page has two dropdowns, "`<first>` clusters" and "`<second>` clusters", and the Power page compares the two networks' GPU power.
 
@@ -56,10 +101,20 @@ grafana:
   networks: [network1, network2]   # the default
 ```
 
-- **Names.** Each name must equal a `network` label value on the forwarded metrics, or a `network:` value in the clusters file. With a name that matches no data, its dropdown lists only clusters of unknown network, and clusters of the unnamed network show in both dropdowns marked "(network <their name>)".
+- **Names.** Each name must equal an install's `TTV_NETWORK`, an import's `network`, a `network` label value on the forwarded metrics, or a `network:` value in the clusters file. With a name that matches no data, its dropdown lists only clusters of unknown network, and clusters of the unnamed network show in both dropdowns marked "(network <their name>)".
 - **Order.** The first name is the first dropdown.
 - **What the chart checks.** Exactly two names, different from each other. Each name starts with a letter or digit and holds only letters, digits, `_`, `.` and `-`, at most 63 characters, because it is written into the dashboards' SQL and JSON.
 - **How.** The dashboard files carry the placeholders `@@TTV_NETWORK_1@@` and `@@TTV_NETWORK_2@@` in the two dropdowns only; `templates/grafana.yaml` replaces them. Mounting `grafana/dashboards/` without the chart needs the same replacement (`grafana/README.md`, "Install").
+
+## Upgrading from 0.4.x
+
+0.5.0 runs one install per network; network2 sends its results to network1 as metrics (ADR-0012).
+- Take the Postgres backup first. At start the engine applies `migrations/0009_asset_networks.sql`, which adds the `asset_networks` table and makes `ttv_network` use it. It grants `SELECT` on the new table to every role that could already read `cluster_networks` (the Grafana user); check it if your reader gets its rights another way.
+- Set `settings.TTV_NETWORK` on each install, network1 and network2, to that network's name in `grafana.networks`.
+- Without `imports` and `TTV_EXPORT`, nothing else changes: the engine reads the same server-scan and clusters as before.
+- To add network2, install the chart there and add its `imports` entry in network1, as in "Two networks" above. Both installs must run the same release, because the `ttv_export_*` series are a contract between them.
+- A cluster belongs to one install. If network1's `clusters` lists a network2 cluster, move it to the network2 install; otherwise the import is refused for the clashing name.
+- Network1's ledger for network2 starts at the first import. Network2's own database keeps its history.
 
 ## Upgrading from 0.3.x
 

@@ -56,7 +56,21 @@ app.kubernetes.io/component: {{ .component }}
 /var/run/secrets/ttv/clusters/{{ . }}
 {{- end -}}
 
-{{/* clusters.yaml: each entry with token_file and ca_bundle pointing at its mounted Secret. */}}
+{{- define "gpu-ttv.importDir" -}}
+/var/run/secrets/ttv/imports/{{ . }}
+{{- end -}}
+
+{{/* The Thanos CA of a cluster or import: none when skipping TLS, else its Secret key, else caBundle. */}}
+{{- define "gpu-ttv.thanosCa" -}}
+{{- if .entry.thanos_insecure_skip_tls_verify -}}
+{{- else if .entry.thanosCaKey -}}
+{{- printf "%s/%s" .dir .entry.thanosCaKey -}}
+{{- else if .ctx.Values.caBundle.configMap -}}
+{{- printf "/etc/pki/ttv/%s" .ctx.Values.caBundle.key -}}
+{{- end -}}
+{{- end -}}
+
+{{/* clusters.yaml: each cluster and import with its files pointing at its mounted Secret (ADR-0012). */}}
 {{- define "gpu-ttv.clustersFile" -}}
 {{- $out := list -}}
 {{- range .Values.clusters -}}
@@ -66,15 +80,27 @@ app.kubernetes.io/component: {{ .component }}
 {{- if $caKey -}}
 {{- $_ := set $gen "ca_bundle" (printf "%s/%s" $dir $caKey) -}}
 {{- end -}}
-{{- if .thanos_insecure_skip_tls_verify -}}
-{{- else if .thanosCaKey -}}
-{{- $_ := set $gen "thanos_ca_bundle" (printf "%s/%s" $dir .thanosCaKey) -}}
-{{- else if $.Values.caBundle.configMap -}}
-{{- $_ := set $gen "thanos_ca_bundle" (printf "/etc/pki/ttv/%s" $.Values.caBundle.key) -}}
+{{- $thanosCa := include "gpu-ttv.thanosCa" (dict "ctx" $ "entry" . "dir" $dir) -}}
+{{- if $thanosCa -}}
+{{- $_ := set $gen "thanos_ca_bundle" $thanosCa -}}
 {{- end -}}
 {{- $out = append $out (merge (omit . "tokenSecret" "tokenKey" "caKey" "thanosCaKey") $gen) -}}
 {{- end -}}
-{{- toYaml (dict "clusters" $out) -}}
+{{- $file := dict "clusters" $out -}}
+{{- $imports := list -}}
+{{- range .Values.imports -}}
+{{- $dir := include "gpu-ttv.importDir" .network -}}
+{{- $gen := dict "token_file" (printf "%s/%s" $dir (.tokenKey | default "token")) -}}
+{{- $thanosCa := include "gpu-ttv.thanosCa" (dict "ctx" $ "entry" . "dir" $dir) -}}
+{{- if $thanosCa -}}
+{{- $_ := set $gen "thanos_ca_bundle" $thanosCa -}}
+{{- end -}}
+{{- $imports = append $imports (merge (omit . "tokenSecret" "tokenKey" "thanosCaKey") $gen) -}}
+{{- end -}}
+{{- if $imports -}}
+{{- $_ := set $file "imports" $imports -}}
+{{- end -}}
+{{- toYaml $file -}}
 {{- end -}}
 
 {{/* Fail early on what the engine would refuse at startup. */}}
@@ -87,6 +113,26 @@ app.kubernetes.io/component: {{ .component }}
 {{- end -}}
 {{- if and .thanos_insecure_skip_tls_verify (or .thanosCaKey .thanos_ca_bundle) -}}
 {{- fail (printf "clusters: %q sets thanos_insecure_skip_tls_verify with a Thanos CA; keep one" .name) -}}
+{{- end -}}
+{{- end -}}
+{{- $own := toString (.Values.settings.TTV_NETWORK | default "") -}}
+{{- $seen := dict -}}
+{{- range .Values.imports -}}
+{{- if not .network -}}
+{{- fail "imports: every entry needs network, the sending network's name (ADR-0012)" -}}
+{{- end -}}
+{{- if not .tokenSecret -}}
+{{- fail (printf "imports: %q needs tokenSecret, the Secret with a reader token for its thanos_url" .network) -}}
+{{- end -}}
+{{- if hasKey $seen .network -}}
+{{- fail (printf "imports: network %q is listed twice; keep one entry per network" .network) -}}
+{{- end -}}
+{{- $_ := set $seen .network true -}}
+{{- if and .thanos_insecure_skip_tls_verify .thanosCaKey -}}
+{{- fail (printf "imports: %q sets thanos_insecure_skip_tls_verify with thanosCaKey; keep one" .network) -}}
+{{- end -}}
+{{- if and $own (eq .network $own) -}}
+{{- fail (printf "imports: %q is this install's own network (settings.TTV_NETWORK); import only other networks" .network) -}}
 {{- end -}}
 {{- end -}}
 {{- range $k := list "teams" "stage_objectives" -}}

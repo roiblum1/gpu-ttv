@@ -52,6 +52,25 @@
         }
       }
     },
+    "imports": {
+      "type": "array",
+      "description": "Other networks' forwarded ttv_export_* results to read (ADR-0012); the chart adds token_file and thanos_ca_bundle.",
+      "items": {
+        "type": "object",
+        "required": ["network", "thanos_url", "tokenSecret"],
+        "additionalProperties": false,
+        "properties": {
+          "network": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$"},
+          "thanos_url": {"type": "string", "pattern": "^https://"},
+          "tokenSecret": {"type": "string", "minLength": 1},
+          "tokenKey": {"type": "string", "minLength": 1},
+          "thanosCaKey": {"type": "string"},
+          "thanos_insecure_skip_tls_verify": {"type": "boolean"},
+          "network_label": {"type": "string", "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*$"},
+          "max_age": {"type": ["string", "number"], "minimum": 0, "pattern": "^[0-9]+(\\.[0-9]+)?[smhd]$"}
+        }
+      }
+    },
     "settings": {
       "type": "object",
       "description": "Scalar TTV_* settings the chart does not set itself; see .env.example.",
@@ -68,6 +87,8 @@
         "TTV_TOMBSTONE_AFTER": {"type": ["number", "string"]},
         "TTV_POWER_HISTORY": {"type": ["number", "string"]},
         "TTV_SCAN_LOG": {"type": ["boolean", "string"]},
+        "TTV_NETWORK": {"type": "string", "pattern": "^([A-Za-z0-9][A-Za-z0-9._-]{0,62})?$"},
+        "TTV_EXPORT": {"type": ["boolean", "string"]},
         "TTV_PRICING_SNAPSHOT": {"type": "string"}
       }
     },

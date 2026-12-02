@@ -31,7 +31,14 @@ clusters:
     caKey: ""
     thanosCaKey: thanos-ca.crt
     dcgm_node_label: Hostname
+imports:
+  - network: network2
+    thanos_url: https://thanos-querier-openshift-monitoring.apps.ocp4-monitoring.example.internal
+    tokenSecret: ttv-import-network2
+    thanosCaKey: ca.crt
+    max_age: 20m
 settings:
+  TTV_NETWORK: network1
   TTV_SCAN_INTERVAL_SECONDS: 300
   TTV_UNKNOWN_GRACE_SCANS: 2
   TTV_PRICING_SNAPSHOT: ""

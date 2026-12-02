@@ -308,14 +308,16 @@ def test_generated_config_files_load_in_the_engine(
     assert len(stages) == 5
     for policy in policies:
         assert set(policy.teams) == set(policy.stage_objectives) == stages
-    clusters = ClustersFile.model_validate(
+    clusters_file = ClustersFile.model_validate(
         yaml.safe_load(config_map_file(full_docs, "-clusters", "clusters.yaml"))
-    ).clusters
-    assert {c.name for c in clusters} <= policies[1].target_clusters
+    )
+    assert {c.name for c in clusters_file.clusters} <= policies[1].target_clusters
+    assert [i.network for i in clusters_file.imports] == ["network2"]
 
 
 def test_every_configured_file_is_mounted(full_docs: list[dict[str, Any]]) -> None:
-    clusters = yaml.safe_load(config_map_file(full_docs, "-clusters", "clusters.yaml"))["clusters"]
+    file = yaml.safe_load(config_map_file(full_docs, "-clusters", "clusters.yaml"))
+    clusters = file["clusters"] + file["imports"]
     eng = engine(full_docs)
     mounts = {m["mountPath"] for m in eng["volumeMounts"]}
     keys = ("token_file", "ca_bundle", "thanos_ca_bundle")
@@ -347,6 +349,141 @@ def test_skipping_thanos_tls_verification_with_a_thanos_ca_is_refused() -> None:
     )
     assert result.returncode != 0
     assert "sets thanos_insecure_skip_tls_verify with a Thanos CA" in result.stderr
+
+
+IMPORT = {
+    "network": "network2",
+    "thanos_url": "https://thanos-querier.monitoring.example.internal",
+    "tokenSecret": "ttv-import-network2",
+}
+IMPORT_DIR = "/var/run/secrets/ttv/imports/network2"
+NO_SECRET = {k: v for k, v in IMPORT.items() if k != "tokenSecret"}
+
+
+def with_imports(*imports: dict[str, Any]) -> tuple[str, ...]:
+    """
+    `helm template` arguments that set `imports` to the given entries.
+
+    Args:
+        *imports (dict[str, Any]): The `imports` entries, as in values.yaml.
+
+    Returns:
+        tuple[str, ...]: The `--set-json` arguments.
+    """
+    return ("--set-json", f"imports={json.dumps(list(imports))}")
+
+
+def pod_spec(docs: list[dict[str, Any]]) -> dict[str, Any]:
+    """
+    The engine Deployment's pod spec.
+
+    Args:
+        docs (list[dict[str, Any]]): Rendered manifests.
+
+    Returns:
+        dict[str, Any]: The pod spec.
+    """
+    return next(iter(by_kind(docs, "Deployment").values()))["spec"]["template"]["spec"]
+
+
+def test_an_import_alone_gets_a_clusters_file_and_its_secret() -> None:
+    """One import and no clusters: clusters.yaml lists it and its Secret is mounted (ADR-0012)."""
+    docs = render(CHART, *with_imports(IMPORT))
+    text = config_map_file(docs, "-clusters", "clusters.yaml")
+    assert yaml.safe_load(text) == {
+        "clusters": [],
+        "imports": [
+            {
+                "network": "network2",
+                "thanos_url": IMPORT["thanos_url"],
+                "token_file": f"{IMPORT_DIR}/token",
+            }
+        ],
+    }
+    imported = ClustersFile.model_validate(yaml.safe_load(text)).imports
+    assert [(i.network, i.token_file) for i in imported] == [
+        ("network2", Path(f"{IMPORT_DIR}/token"))
+    ]
+    eng = engine(docs)
+    assert env(eng)["TTV_CLUSTERS_FILE"] == "/etc/ttv/clusters/clusters.yaml"
+    mounts = {m["name"]: m for m in eng["volumeMounts"]}
+    assert mounts["clusters"]["mountPath"] == "/etc/ttv/clusters"
+    assert mounts["import-0"] == {"name": "import-0", "mountPath": IMPORT_DIR, "readOnly": True}
+    volumes = {v["name"]: v for v in pod_spec(docs)["volumes"]}
+    assert volumes["clusters"]["configMap"]["name"].endswith("-clusters")
+    assert volumes["import-0"]["secret"] == {
+        "secretName": "ttv-import-network2",
+        "defaultMode": 0o440,
+    }
+
+
+@pytest.mark.parametrize(
+    ("extra", "ca_bundle", "token", "thanos_ca"),
+    [
+        ({}, False, "token", None),
+        ({}, True, "token", "/etc/pki/ttv/ca-bundle.pem"),
+        ({"thanosCaKey": "ca.crt", "tokenKey": "reader"}, True, "reader", f"{IMPORT_DIR}/ca.crt"),
+        ({"thanos_insecure_skip_tls_verify": True}, True, "token", None),
+    ],
+)
+def test_an_import_trusts_its_own_ca_else_the_ca_bundle(
+    extra: dict[str, Any], ca_bundle: bool, token: str, thanos_ca: str | None
+) -> None:
+    """The Thanos CA: none when skipping TLS, else `thanosCaKey`, else the chart's caBundle."""
+    args = with_imports({**IMPORT, **extra, "network_label": "net", "max_age": "20m"})
+    if ca_bundle:
+        args += ("--set", "caBundle.configMap=ttv-ca-bundle")
+    file = yaml.safe_load(config_map_file(render(CHART, *args), "-clusters", "clusters.yaml"))
+    entry = file["imports"][0]
+    assert entry["token_file"] == f"{IMPORT_DIR}/{token}"
+    assert entry.get("thanos_ca_bundle") == thanos_ca
+    assert not {"tokenSecret", "tokenKey", "thanosCaKey"} & set(entry)
+    imported = ClustersFile.model_validate({"imports": [entry]}).imports[0]
+    assert (imported.network_label, imported.max_age.total_seconds()) == ("net", 1200)
+
+
+def test_without_imports_the_clusters_file_is_unchanged(
+    default_docs: list[dict[str, Any]], full_docs: list[dict[str, Any]]
+) -> None:
+    """Without imports, clusters.yaml and the default render are what chart 0.4 rendered."""
+    with_import = config_map_file(full_docs, "-clusters", "clusters.yaml")
+    docs = render(CHART, "-f", str(FULL_VALUES), "--set-json", "imports=[]")
+    without = config_map_file(docs, "-clusters", "clusters.yaml")
+    assert set(yaml.safe_load(without)) == {"clusters"}
+    assert with_import.startswith(without + "\nimports:\n")
+    assert not [n for n in by_kind(default_docs, "ConfigMap") if n.endswith("-clusters")]
+    assert "TTV_CLUSTERS_FILE" not in env(engine(default_docs))
+    assert not [v for v in pod_spec(default_docs)["volumes"] if v["name"] == "clusters"]
+
+
+@pytest.mark.parametrize(
+    ("args", "message"),
+    [
+        (with_imports(NO_SECRET), "tokenSecret"),  # the schema
+        (("--skip-schema-validation", *with_imports(NO_SECRET)), '"network2" needs tokenSecret'),
+        (
+            with_imports(IMPORT, {**IMPORT, "tokenSecret": "another"}),
+            'network "network2" is listed twice',
+        ),
+        (
+            with_imports(
+                {**IMPORT, "thanosCaKey": "ca.crt", "thanos_insecure_skip_tls_verify": True}
+            ),
+            '"network2" sets thanos_insecure_skip_tls_verify with thanosCaKey',
+        ),
+        (
+            ("--set", "settings.TTV_NETWORK=network2", *with_imports(IMPORT)),
+            "this install's own network",
+        ),
+        (with_imports({**IMPORT, "token_file": "/var/run/token"}), "token_file"),
+        (with_imports({**IMPORT, "max_age": "15 minutes"}), "does not match pattern"),
+    ],
+)
+def test_bad_imports_are_refused(args: tuple[str, ...], message: str) -> None:
+    """Imports the engine would refuse at startup fail the render instead."""
+    result = helm_template(CHART, *args)
+    assert result.returncode != 0
+    assert message in result.stderr
 
 
 def test_only_the_engine_runs(

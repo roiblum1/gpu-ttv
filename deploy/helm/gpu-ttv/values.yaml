@@ -59,6 +59,19 @@ clusters: []
 #   thanos_insecure_skip_tls_verify: false   # true skips the Thanos route's TLS check (e.g. expired cert); logs a warning
 #   # Any other clusters.yaml field (dcgm_node_label, gpu_resource, ...) is passed through unchanged.
 
+# Other networks' results to import (ADR-0012). Network1, the monitoring network where Grafana is,
+# lists network2 here; thanos_url is network1's own Thanos or Prometheus that holds network2's
+# forwarded ttv_export_* metrics. tokenSecret holds a reader token for it (key token by default).
+imports: []
+# - network: network2               # the network label value the forwarding puts on network2's series
+#   thanos_url: https://thanos-querier-openshift-monitoring.apps.ocp4-monitoring.example.internal
+#   tokenSecret: ttv-import-network2
+#   tokenKey: token                  # default
+#   thanosCaKey: ca.crt              # CA from the same Secret; default: caBundle when set
+#   thanos_insecure_skip_tls_verify: false   # true skips the TLS check; not with thanosCaKey
+#   network_label: network           # default: the label naming the sending network
+#   max_age: 15m                     # default: network2's scan time must move within this
+
 # Optional ConfigMap of pricing snapshot files (*.json from ttv-pricing capture) to import at startup
 # instead of the ones built into the image (TTV_PRICING_DIR). Lets a price refresh skip an image build.
 pricing:
@@ -73,6 +86,8 @@ settings: {}
 #  TTV_PRICING_SNAPSHOT: ""
 #  TTV_POWER_HISTORY: 400d     # GPU power readings of the Power page (ADR-0010)
 #  TTV_SCAN_LOG: "true"        # per-scan log lines: workloads, power, waste per network (ADR-0011)
+#  TTV_NETWORK: network1       # this install's network: its server-scan's servers and its clusters (ADR-0012)
+#  TTV_EXPORT: "true"          # sending network only: results as ttv_export_* on /metrics; needs serviceMonitor.enabled
 
 engine:
   # Engines share one Postgres advisory lock: only the holder scans; others wait (not ready) behind it.
@@ -141,8 +156,8 @@ networkPolicy:
         matchLabels:
           kubernetes.io/metadata.name: openshift-user-workload-monitoring
     - podSelector: {}
-  # Egress rules for the engine. Empty: egress is not restricted. When set, DNS is added and
-  # every source needs a rule: Postgres, server-scan, each kube API and Thanos route.
+  # Egress rules for the engine. Empty: egress is not restricted. When set, DNS is added and every
+  # source needs a rule: Postgres, server-scan, each kube API and Thanos route, each import's Thanos.
   # Resolve each name from a pod in this namespace: split-horizon DNS can give pods another address.
   egress: []
 
@@ -151,7 +166,8 @@ networkPolicy:
 grafana:
   namespace: ""   # where the sidecars watch; default: the release namespace
   # The two networks of ADR-0010, in dropdown order: each page gets a "<name> clusters" dropdown.
-  # Each name must equal a `network` label value on the metrics (or a clusters.yaml `network:`).
+  # Each name must equal a `network` label value on the metrics, a clusters.yaml `network:`,
+  # TTV_NETWORK or an import's network (ADR-0012).
   networks: [network1, network2]
   dashboards:
     enabled: false

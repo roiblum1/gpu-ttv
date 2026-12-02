@@ -53,7 +53,7 @@ spec:
             {{- end }}
             - name: TTV_POLICY_FILE
               value: /etc/ttv/policy/policy.yaml
-            {{- if .Values.clusters }}
+            {{- if or .Values.clusters .Values.imports }}
             - name: TTV_CLUSTERS_FILE
               value: /etc/ttv/clusters/clusters.yaml
             {{- end }}
@@ -104,7 +104,7 @@ spec:
             - name: policy
               mountPath: /etc/ttv/policy
               readOnly: true
-            {{- if .Values.clusters }}
+            {{- if or .Values.clusters .Values.imports }}
             - name: clusters
               mountPath: /etc/ttv/clusters
               readOnly: true
@@ -117,6 +117,11 @@ spec:
             {{- range $i, $c := .Values.clusters }}
             - name: cluster-{{ $i }}
               mountPath: {{ include "gpu-ttv.clusterDir" $c.name }}
+              readOnly: true
+            {{- end }}
+            {{- range $i, $imp := .Values.imports }}
+            - name: import-{{ $i }}
+              mountPath: {{ include "gpu-ttv.importDir" $imp.network }}
               readOnly: true
             {{- end }}
             - name: tmp
@@ -138,7 +143,7 @@ spec:
         - name: policy
           configMap:
             name: {{ include "gpu-ttv.fullname" . }}-policy
-        {{- if .Values.clusters }}
+        {{- if or .Values.clusters .Values.imports }}
         - name: clusters
           configMap:
             name: {{ include "gpu-ttv.fullname" . }}-clusters
@@ -153,6 +158,12 @@ spec:
         - name: cluster-{{ $i }}
           secret:
             secretName: {{ $c.tokenSecret }}
+            defaultMode: 0440
+        {{- end }}
+        {{- range $i, $imp := .Values.imports }}
+        - name: import-{{ $i }}
+          secret:
+            secretName: {{ $imp.tokenSecret }}
             defaultMode: 0440
         {{- end }}
         - name: tmp

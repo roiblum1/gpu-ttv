@@ -39,7 +39,7 @@ panels:
     not reporting; before the first reading there are no rows ('No data').
   value_kind: observed
   gate: core
-  privileges: SELECT on gpu_power_samples, cluster_networks, scan_runs
+  privileges: SELECT on gpu_power_samples, cluster_networks, asset_networks, site_networks, assets, scan_runs
   cardinality: one value per network (≤ 3 with 'Network unknown')
   drilldown: null
   action: null
@@ -79,7 +79,7 @@ panels:
   missing_data: No rows ('No data') when the range holds no reading.
   value_kind: observed
   gate: core
-  privileges: SELECT on gpu_power_samples, cluster_networks
+  privileges: SELECT on gpu_power_samples, cluster_networks, asset_networks, site_networks, assets
   cardinality: one value per network
   drilldown: null
   action: null
@@ -111,7 +111,7 @@ panels:
   missing_data: Gaps where no cluster of a network reported; no series before the first reading.
   value_kind: observed
   gate: core
-  privileges: SELECT on gpu_power_samples, cluster_networks
+  privileges: SELECT on gpu_power_samples, cluster_networks, asset_networks, site_networks, assets
   cardinality: one series per network
   drilldown: null
   action: null
@@ -143,7 +143,7 @@ panels:
   missing_data: No bar for a card a network does not have; no rows ('No data') before the first reading.
   value_kind: observed
   gate: core
-  privileges: SELECT on gpu_power_samples, cluster_networks
+  privileges: SELECT on gpu_power_samples, cluster_networks, asset_networks, site_networks, assets
   cardinality: cards × networks
   drilldown: null
   action: Move GPUs of a card towards the network that works them harder.
@@ -184,7 +184,7 @@ panels:
   missing_data: No bar when nothing is rated (the table says 'No rating'), never 0%.
   value_kind: observed
   gate: core
-  privileges: SELECT on gpu_power_samples, cluster_networks
+  privileges: SELECT on gpu_power_samples, cluster_networks, asset_networks, site_networks, assets
   cardinality: cards × networks
   drilldown: null
   action: null
@@ -226,7 +226,7 @@ panels:
     is reported now; no rows before the first reading.'
   value_kind: observed
   gate: core
-  privileges: SELECT on gpu_power_samples, cluster_networks, scan_runs
+  privileges: SELECT on gpu_power_samples, cluster_networks, asset_networks, site_networks, assets, scan_runs
   cardinality: one row per network and card
   drilldown: null
   action: null

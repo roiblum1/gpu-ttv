@@ -123,6 +123,13 @@ INSERT INTO cluster_networks (cluster, network, source, updated_at) VALUES (%s, 
 ON CONFLICT (cluster) DO UPDATE SET
     network = EXCLUDED.network, source = EXCLUDED.source, updated_at = EXCLUDED.updated_at
 """
+_UPSERT_ASSET_NETWORK = """
+INSERT INTO asset_networks (asset_id, network, source, updated_at)
+SELECT %(asset_id)s, %(network)s, %(source)s, %(now)s
+WHERE EXISTS (SELECT 1 FROM assets WHERE asset_id = %(asset_id)s)
+ON CONFLICT (asset_id) DO UPDATE SET
+    network = EXCLUDED.network, source = EXCLUDED.source, updated_at = EXCLUDED.updated_at
+"""
 _INSERT_POWER = """
 INSERT INTO gpu_power_samples
     (observed_at, cluster, gpu_model, gpus, watts, rated_gpus, rated_draw, rated_watts)
@@ -246,6 +253,24 @@ class Milestone:
     observed_at: datetime
     lower_bound: bool
     evidence: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class KnownAsset:
+    """
+    A server's recorded network (ADR-0012).
+
+    Attributes:
+        network (str): Its network.
+        source (str): `local` (this install's server-scan) or `import` (another network's).
+        gpu_count (int | None): Its last recorded GPU count.
+        gpu_model (str | None): Its last recorded most common GPU model.
+    """
+
+    network: str
+    source: str
+    gpu_count: int | None
+    gpu_model: str | None
 
 
 @dataclass(frozen=True)
@@ -620,6 +645,22 @@ class PostgresStore:
         rows = await self._all("SELECT cluster, network FROM cluster_networks")
         return {r["cluster"]: r["network"] for r in rows}
 
+    async def load_asset_networks(self) -> dict[str, KnownAsset]:
+        """
+        Every server's recorded network, with its last GPU count and model (ADR-0012).
+
+        Returns:
+            dict[str, KnownAsset]: Asset id → its network.
+        """
+        rows = await self._all(
+            "SELECT n.asset_id, n.network, n.source, a.gpu_count, a.gpu_model "
+            "FROM asset_networks n JOIN assets a USING (asset_id)"
+        )
+        return {
+            r["asset_id"]: KnownAsset(r["network"], r["source"], r["gpu_count"], r["gpu_model"])
+            for r in rows
+        }
+
     async def record_networks_and_power(
         self,
         *,
@@ -628,9 +669,10 @@ class PostgresStore:
         power: Sequence[PowerRow],
         prune_before: datetime,
         now: datetime,
+        assets: Mapping[str, tuple[str, str]] | None = None,
     ) -> None:
         """
-        Store this scan's cluster and site networks and GPU power readings, in one transaction.
+        Store this scan's cluster, site and server networks and GPU power, in one transaction.
 
         Args:
             clusters (Mapping[str, tuple[str, str]]): Cluster → `(network, source)` found now;
@@ -640,10 +682,17 @@ class PostgresStore:
             power (Sequence[PowerRow]): This scan's readings.
             prune_before (datetime): Readings older than this are deleted.
             now (datetime): Scan time.
+            assets (Mapping[str, tuple[str, str]] | None): Server → `(network, source)`; servers
+                without an `assets` row are skipped, others keep their recorded network.
         """
         async with self.conn.transaction():
             for cluster, (network, source) in sorted(clusters.items()):
                 await self.conn.execute(_UPSERT_CLUSTER_NETWORK, (cluster, network, source, now))
+            for asset_id, (network, source) in sorted((assets or {}).items()):
+                await self.conn.execute(
+                    _UPSERT_ASSET_NETWORK,
+                    {"asset_id": asset_id, "network": network, "source": source, "now": now},
+                )
             if sites is not None:
                 await self.conn.execute("DELETE FROM site_networks")
                 for site, network in sorted(sites.items()):

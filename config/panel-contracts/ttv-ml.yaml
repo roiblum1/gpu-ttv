@@ -27,6 +27,7 @@ panels:
   - capacity_intervals.evidence
   - workloads_now
   - cluster_networks.network
+  - asset_networks.network
   - site_networks.network
   - assets.site
   freshness: Latest engine scan (every 5 min); 'Data as of' on the summary page.
@@ -39,7 +40,7 @@ panels:
     are never counted as wasted; their count is in the label.
   value_kind: observed
   gate: core
-  privileges: SELECT on capacity_intervals, workloads_now, cluster_networks, site_networks, assets
+  privileges: SELECT on capacity_intervals, workloads_now, cluster_networks, asset_networks, site_networks, assets
   cardinality: 1 value
   drilldown: null
   action: null
@@ -70,6 +71,7 @@ panels:
   - capacity_intervals.cluster
   - capacity_intervals.evidence
   - cluster_networks.network
+  - asset_networks.network
   - site_networks.network
   - assets.site
   freshness: Latest engine scan (every 5 min); 'Data as of' on the summary page.
@@ -82,7 +84,7 @@ panels:
     (a lower bound: time before observation is unknown, never zero).'
   value_kind: observed
   gate: core
-  privileges: SELECT on capacity_intervals, cluster_networks, site_networks, assets
+  privileges: SELECT on capacity_intervals, cluster_networks, asset_networks, site_networks, assets
   cardinality: 1 value
   drilldown: null
   action: null
@@ -114,6 +116,7 @@ panels:
   - capacity_intervals.evidence
   - capacity_intervals.reason_code
   - cluster_networks.network
+  - asset_networks.network
   - site_networks.network
   - assets.site
   freshness: Latest engine scan (every 5 min); 'Data as of' on the summary page.
@@ -125,7 +128,7 @@ panels:
     no GPUs.
   value_kind: observed
   gate: core
-  privileges: SELECT on capacity_intervals, cluster_networks, site_networks, assets
+  privileges: SELECT on capacity_intervals, cluster_networks, asset_networks, site_networks, assets
   cardinality: 2 rows
   drilldown: null
   action: null
@@ -157,6 +160,7 @@ panels:
   - capacity_intervals.evidence
   - capacity_intervals.reason_code
   - cluster_networks.network
+  - asset_networks.network
   - site_networks.network
   - assets.site
   freshness: Latest engine scan (every 5 min); 'Data as of' on the summary page.
@@ -167,7 +171,7 @@ panels:
   missing_data: Nothing before the first ok or partial engine scan.
   value_kind: observed
   gate: core
-  privileges: SELECT on capacity_intervals, cluster_networks, site_networks, assets
+  privileges: SELECT on capacity_intervals, cluster_networks, asset_networks, site_networks, assets
   cardinality: 2 series
   drilldown: null
   action: null
@@ -202,6 +206,7 @@ panels:
   - pricing_selection.snapshot_id
   - pricing_snapshots.publication_date
   - cluster_networks.network
+  - asset_networks.network
   - site_networks.network
   - assets.site
   freshness: Latest engine scan (every 5 min); 'Data as of' on the summary page.
@@ -217,7 +222,7 @@ panels:
   value_kind: benchmark
   gate: core
   privileges: SELECT on capacity_intervals, gpu_model_aliases, pricing_rates, pricing_selection, pricing_snapshots,
-    cluster_networks, site_networks, assets
+    cluster_networks, asset_networks, site_networks, assets
   cardinality: 1 value
   drilldown: null
   action: null
@@ -250,6 +255,7 @@ panels:
   - capacity_intervals.gpu_model
   - gpu_model_aliases.canonical
   - cluster_networks.network
+  - asset_networks.network
   - site_networks.network
   - assets.site
   freshness: Latest engine scan (every 5 min); 'Data as of' on the summary page.
@@ -261,7 +267,7 @@ panels:
     no GPUs.
   value_kind: observed
   gate: core
-  privileges: SELECT on capacity_intervals, gpu_model_aliases, cluster_networks, site_networks, assets
+  privileges: SELECT on capacity_intervals, gpu_model_aliases, cluster_networks, asset_networks, site_networks, assets
   cardinality: one bar per GPU model
   drilldown: null
   action: null

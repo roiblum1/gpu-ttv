@@ -15,10 +15,12 @@ import structlog
 
 from ttv.classify import SERVERSCAN_SOURCE, ClassifyContext, classify, gpu_count
 from ttv.cluster_view import ClusterView, build_cluster_view, clean_hostname, holder_ref
-from ttv.config import ClusterConnection, Policy
+from ttv.config import ClusterConnection, ImportConnection, Policy
 from ttv.demand import CounterHistory, PodKey, holder_demand
+from ttv.export import ExportCollector, Handoff
 from ttv.gpu_rows import is_serving_pod
 from ttv.identity import IdentityConflict, build_assets
+from ttv.imports import ImportView, Merged, merge_imports
 from ttv.ledger import LedgerPlan, plan
 from ttv.metrics import EngineMetrics
 from ttv.models import (
@@ -47,7 +49,14 @@ from ttv.scan_log import power_lines, waste_lines, workload_lines
 from ttv.sources.http import SourceError
 from ttv.sources.pod_metrics import MetricsTarget, PodMetricsRead
 from ttv.sources.serverscan import ServerScanError, ServerScanFetch
-from ttv.store import AssetRow, LedgerState, Milestone, PostgresStore, WorkloadRow
+from ttv.store import (
+    AssetRow,
+    KnownAsset,
+    LedgerState,
+    Milestone,
+    PostgresStore,
+    WorkloadRow,
+)
 
 log = structlog.get_logger(__name__)
 
@@ -128,6 +137,44 @@ class PodMetricsFetcher(Protocol):
         ...
 
 
+class HandoffFetcher(Protocol):
+    """What the engine needs to read another network's exported results (ADR-0012)."""
+
+    async def fetch(self, now: datetime) -> Handoff:
+        """
+        Read the other network's latest results.
+
+        Args:
+            now (datetime): Scan time.
+
+        Returns:
+            Handoff: A complete read.
+        """
+        ...
+
+    async def aclose(self) -> None:
+        """Release connections."""
+        ...
+
+
+@dataclass
+class ImportSource:
+    """
+    Another network whose results this install imports (ADR-0012).
+
+    Attributes:
+        conn (ImportConnection): Its configuration.
+        fetcher (HandoffFetcher): The read.
+        last (Handoff | None): Last good results (kept through short outages).
+        changed_at (datetime | None): When, by this install's clock, `observed_at` last moved.
+    """
+
+    conn: ImportConnection
+    fetcher: HandoffFetcher
+    last: Handoff | None = None
+    changed_at: datetime | None = None
+
+
 @dataclass
 class ClusterSources:
     """
@@ -196,6 +243,9 @@ class Engine:
         pricing: PresentPricing | None = None,
         power_history: timedelta = timedelta(days=400),
         scan_log: bool = True,
+        network: str | None = None,
+        exporter: ExportCollector | None = None,
+        imports: Sequence[ImportSource] = (),
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         """
@@ -215,6 +265,9 @@ class Engine:
             power_history (timedelta): How long GPU power readings are kept (ADR-0010).
             scan_log (bool): Log each workload, power per network and waste per network every
                 scan (ADR-0011).
+            network (str | None): This install's network (`TTV_NETWORK`, ADR-0012).
+            exporter (ExportCollector | None): Publishes each scan's results for another network.
+            imports (Sequence[ImportSource]): Other networks whose results this scan adds.
             clock (Callable[[], datetime]): Time source (tests inject one).
         """
         self.policy = policy
@@ -230,6 +283,9 @@ class Engine:
         self.pricing = pricing
         self.power_history = power_history
         self.scan_log = scan_log
+        self.network = network
+        self.exporter = exporter
+        self.imports = list(imports)
         self._fresh_thanos: dict[str, ThanosSnapshot] = {}
         self.last_fetch: ServerScanFetch | None = None
         self.last_report: ScanReport | None = None
@@ -253,8 +309,15 @@ class Engine:
             self.history.add(await store.load_counter_samples(now - self.history.keep))
             self._history_loaded = True
 
-        (fetch, complete), views = await asyncio.gather(
-            self._fetch(now, errors), self._read_clusters(now, errors)
+        (fetch, complete), views, reads = await asyncio.gather(
+            self._fetch(now, errors),
+            self._read_clusters(now, errors),
+            asyncio.gather(
+                *(
+                    self._read(f"import:{i.conn.network}", i.fetcher.fetch(now))
+                    for i in self.imports
+                )
+            ),
         )
         status = await self._record_source(
             SERVERSCAN_SOURCE, complete, now, errors[-1] if errors else None
@@ -305,51 +368,82 @@ class Engine:
 
         state = await store.load_state() if store else LedgerState([], {}, {})
         fresh_complete = complete and fetch is not None and fetch is self.last_fetch
-        vanished = (
-            self._vanished(state, set(decisions) | carry, now)
-            if fresh_complete and pending == 0
-            else {}
+        known_assets = await store.load_asset_networks() if store else {}
+        imported = merge_imports(
+            await self._import_views(reads, _cluster_names(decisions, self.clusters), now, errors),
+            local=set(decisions) | carry,
+            known=known_assets,
+            grace=self.grace,
+            now=now,
+            policy_version=self.policy.policy_version,
         )
+        conflicts = conflicts + imported.conflicts
+        everything = decisions | imported.decisions
         ledger_plan = plan(
             now=now,
-            decisions=decisions,
+            decisions=everything,
             open_intervals=state.open_intervals,
             last_stage=state.last_stage,
             known_assets=set(state.last_observed),
-            vanished=vanished,
+            vanished=self._retired(
+                state, known_assets, imported, set(decisions) | carry, fresh_complete, pending, now
+            ),
         )
         workloads = _workload_rows(decisions)
         found, power = self._networks_and_power(now)
-        known = (await store.load_cluster_networks() if store else {}) | {
-            c: n for c, (n, _) in found.items()
-        }
+        self._publish(
+            now, fresh_complete and pending == 0, decisions, servers, carry, workloads, power
+        )
+        workloads += imported.workloads
+        power += imported.power
+        known = (
+            (await store.load_cluster_networks() if store else {})
+            | {c: n for c, (n, _) in found.items()}
+            | imported.clusters
+        )
         sites = site_networks(servers.values(), known)
+        asset_nets = {a: self.network for a in decisions if self.network} | imported.members
         if store and not self.dry_run:
-            gpu_ids = {a for a, d in decisions.items() if d.buckets}
+            gpu_ids = {a for a, d in everything.items() if d.buckets}
             await store.apply(
                 scan_id,
                 ledger_plan,
-                assets=[_asset_row(a, servers[a]) for a in sorted(gpu_ids)],
+                assets=[
+                    _asset_row(a, servers[a]) if a in servers else imported.assets[a]
+                    for a in sorted(gpu_ids)
+                    if a in servers or a in imported.assets
+                ],
                 milestones=[
                     m
                     for a in sorted(gpu_ids)
-                    for m in _milestones(a, servers[a], decisions[a], now)
+                    for m in _all_milestones(a, servers, everything, imported, now)
                 ],
                 conflicts=conflicts,
                 resolve_missing_conflicts=fresh_complete,
                 now=now,
-                gpu_aliases=_aliases(decisions),
+                gpu_aliases=_aliases(everything),
                 workloads=workloads,
             )
             await self._record_networks(
-                store, now, found, sites if fresh_complete else None, power, known
+                store,
+                now,
+                found | {c: (n, "import") for c, n in imported.clusters.items()},
+                sites if fresh_complete else None,
+                power,
+                known,
+                {
+                    a: (n, "import" if a in imported.members else "local")
+                    for a, n in asset_nets.items()
+                },
             )
         if self.scan_log:
-            self._log_scan(scan_id, workloads, decisions, servers, known, sites, power)
+            self._log_scan(scan_id, workloads, everything, servers, known, sites, power, asset_nets)
 
         coverage["cluster_sources_failed"] = sum(
             1 for e in errors if e.startswith(("kube:", "thanos:"))
         )
+        coverage["imported_assets"] = len(imported.decisions)
+        coverage["import_stale_assets"] = sum(imported.stale.values())
         status_text = (
             "dry_run"
             if self.dry_run
@@ -363,7 +457,7 @@ class Engine:
             status=status_text,
             started_at=now,
             finished_at=finished,
-            decisions=decisions,
+            decisions=everything,
             servers=servers,
             coverage=dict(coverage) | {"conflicts": len(conflicts)},
             plan_counts=_counts(ledger_plan),
@@ -373,7 +467,9 @@ class Engine:
             await store.finish_scan(
                 scan_id, status=status_text, now=finished, coverage=report.coverage, errors=errors
             )
-        self._update_metrics(report, conflicts, complete, time.monotonic() - started, errors)
+        self._update_metrics(
+            report, decisions, conflicts, complete, time.monotonic() - started, errors
+        )
         self.last_report = report
         log.info(
             "scan.done",
@@ -505,7 +601,7 @@ class Engine:
         inputs = [
             ClusterPower(
                 c.conn.name,
-                snapshot,
+                _own_network(snapshot, c.conn.network or self.network),
                 frozenset(clean_hostname(n.name) or n.name for n in c.last_kube.nodes)
                 if c.last_kube
                 else None,
@@ -516,10 +612,161 @@ class Engine:
         gpus = attribute_gpus(inputs)
         networks: dict[str, tuple[str, str]] = {}
         for c in self.clusters:
-            found = cluster_network(c.conn.network, gpus.get(c.conn.name, {}).values())
+            configured = c.conn.network or self.network
+            found = cluster_network(configured, gpus.get(c.conn.name, {}).values())
             if found:
                 networks[c.conn.name] = found
         return networks, power_rows(now, gpus)
+
+    async def _import_views(
+        self,
+        reads: Sequence[tuple[Any, str | None]],
+        local_clusters: set[str],
+        now: datetime,
+        errors: list[str],
+    ) -> list[ImportView]:
+        """
+        Check each import read (fresh, no cluster name of this network) and track its health.
+
+        A read whose sender's scan time has not moved for `max_age` (by this install's clock,
+        so clocks that differ between networks do not matter) counts as failed.
+
+        Args:
+            reads (Sequence[tuple[Any, str | None]]): `(handoff or None, error)` per import.
+            local_clusters (set[str]): Cluster names this network uses.
+            now (datetime): Scan time.
+            errors (list[str]): Collects error summaries.
+
+        Returns:
+            list[ImportView]: One view per import.
+        """
+        views: list[ImportView] = []
+        for imp, (read, error) in zip(self.imports, reads, strict=True):
+            name = f"import:{imp.conn.network}"
+            handoff = read if isinstance(read, Handoff) else None
+            if handoff is not None:
+                clash = sorted(handoff.clusters() & local_clusters)
+                if clash:
+                    handoff = None
+                    error = (
+                        f"{name}: cluster names also used in this network: {', '.join(clash)}; "
+                        "the pages key clusters by name (ADR-0012)"
+                    )
+                elif (
+                    imp.last is None
+                    or imp.changed_at is None
+                    or (handoff.observed_at != imp.last.observed_at)
+                ):
+                    imp.changed_at = now
+                elif now - imp.changed_at > imp.conn.max_age:
+                    handoff = None
+                    error = (
+                        f"{name}: results unchanged since {imp.last.observed_at.isoformat()} "
+                        f"for over {imp.conn.max_age}; is gpu-ttv in {imp.conn.network} scanning?"
+                    )
+                if error:
+                    log.warning("import.refused", source=name, error=error)
+            if handoff is not None:
+                imp.last = handoff
+            if error:
+                errors.append(error)
+            health = await self._record_source(name, error is None, now, error)
+            views.append(
+                ImportView(
+                    imp.conn.network, handoff or imp.last, handoff is not None, health.failed_scans
+                )
+            )
+        return views
+
+    def _retired(
+        self,
+        state: LedgerState,
+        known: Mapping[str, KnownAsset],
+        imported: Merged,
+        listed: set[str],
+        fresh_complete: bool,
+        pending: int,
+        now: datetime,
+    ) -> dict[str, datetime]:
+        """
+        Servers to retire: each network's own, only from its own complete listing.
+
+        Args:
+            state (LedgerState): Ledger state with last observations.
+            known (Mapping[str, KnownAsset]): Recorded server networks.
+            imported (Merged): What the imports added (with their complete listings).
+            listed (set[str]): Servers this install's server-scan lists.
+            fresh_complete (bool): This install's listing is fresh and complete.
+            pending (int): Detail fetches still pending.
+            now (datetime): Scan time.
+
+        Returns:
+            dict[str, datetime]: Servers to retire, with their last observation time.
+        """
+
+        def of(network: str) -> set[str]:
+            """
+            Servers recorded as another network's.
+
+            Args:
+                network (str): The network.
+
+            Returns:
+                set[str]: Their ids.
+            """
+            return {a for a, k in known.items() if k.source == "import" and k.network == network}
+
+        foreign = {a for a, k in known.items() if k.source == "import"} | set(imported.members)
+        out: dict[str, datetime] = {}
+        if fresh_complete and pending == 0:
+            out |= self._vanished(state, listed | foreign, now)
+        for network, theirs in imported.listed.items():
+            ours = of(network) - listed
+            out |= {a: last for a, last in self._vanished(state, theirs, now).items() if a in ours}
+        return out
+
+    def _publish(
+        self,
+        now: datetime,
+        listing_complete: bool,
+        decisions: Mapping[str, Decision],
+        servers: Mapping[str, ServerScanServer],
+        carry: set[str],
+        workloads: Sequence[WorkloadRow],
+        power: Sequence[PowerRow],
+    ) -> None:
+        """
+        Publish this network's own results as `ttv_export_*` metrics (ADR-0012), dry run included.
+
+        Args:
+            now (datetime): Scan time.
+            listing_complete (bool): The server-scan listing is fresh and complete.
+            decisions (Mapping[str, Decision]): This network's decisions.
+            servers (Mapping[str, ServerScanServer]): Their server-scan records.
+            carry (set[str]): Listed servers not classified this scan.
+            workloads (Sequence[WorkloadRow]): This network's workloads.
+            power (Sequence[PowerRow]): This network's power rows.
+        """
+        if self.exporter is None:
+            return
+        self.exporter.publish(
+            Handoff(
+                observed_at=now,
+                listing_complete=listing_complete,
+                dry_run=self.dry_run,
+                assets={a: _asset_row(a, servers[a]) for a in decisions},
+                decisions=dict(decisions),
+                carried=frozenset(carry),
+                milestones=tuple(
+                    m
+                    for a in sorted(decisions)
+                    for m in _milestones(a, servers[a], decisions[a], now)
+                    if m.milestone != "first_seen"
+                ),
+                workloads=tuple(workloads),
+                power=tuple(power),
+            )
+        )
 
     async def _record_networks(
         self,
@@ -529,9 +776,10 @@ class Engine:
         sites: Mapping[str, str] | None,
         power: Sequence[PowerRow],
         known: Mapping[str, str],
+        assets: Mapping[str, tuple[str, str]],
     ) -> None:
         """
-        Write cluster and site networks and GPU power readings (writing scans only, ADR-0010).
+        Write cluster, site and server networks and GPU power (writing scans only, ADR-0010/12).
 
         Args:
             store (PostgresStore): The database.
@@ -541,6 +789,7 @@ class Engine:
                 listing) keeps the recorded ones.
             power (Sequence[PowerRow]): This scan's power rows.
             known (Mapping[str, str]): Every cluster's network, recorded or found now.
+            assets (Mapping[str, tuple[str, str]]): Server → `(network, local|import)`.
         """
         await store.record_networks_and_power(
             clusters=networks,
@@ -548,12 +797,14 @@ class Engine:
             power=power,
             prune_before=now - self.power_history,
             now=now,
+            assets=assets,
         )
         log.info(
             "networks",
             clusters={c: n for c, (n, _) in sorted(networks.items())},
             unknown=sorted(c.conn.name for c in self.clusters if c.conn.name not in known),
             sites=len(sites) if sites is not None else None,
+            servers=dict(Counter(n for n, _ in assets.values())),
             power_rows=len(power),
         )
 
@@ -566,6 +817,7 @@ class Engine:
         networks: Mapping[str, str],
         sites: Mapping[str, str],
         power: Sequence[PowerRow],
+        assets: Mapping[str, str],
     ) -> None:
         """
         Log each workload's requests and GPU use, power per network and card, and waste per network.
@@ -580,12 +832,13 @@ class Engine:
             networks (Mapping[str, str]): Cluster → network.
             sites (Mapping[str, str]): Site → network.
             power (Sequence[PowerRow]): This scan's power rows.
+            assets (Mapping[str, str]): Server → its own network.
         """
         for line in workload_lines(workloads, networks):
             log.info("scan.workload", scan_id=scan_id, **line)
         for line in power_lines(power, networks):
             log.info("scan.power", scan_id=scan_id, **line)
-        for line in waste_lines(decisions, servers, networks, sites):
+        for line in waste_lines(decisions, servers, networks, sites, assets):
             log.info("scan.waste", scan_id=scan_id, **line)
 
     def _serving_pods(self, c: ClusterSources) -> tuple[list[ClusterPod], list[ClusterPod]]:
@@ -754,16 +1007,19 @@ class Engine:
     def _update_metrics(
         self,
         report: ScanReport,
+        local: Mapping[str, Decision],
         conflicts: list[IdentityConflict],
         complete: bool,
         duration: float,
         errors: list[str],
     ) -> None:
         """
-        Publish this scan's gauges.
+        Publish this scan's gauges; GPU gauges count this network's own servers only.
 
         Args:
             report (ScanReport): The scan.
+            local (Mapping[str, Decision]): This network's own decisions (imports excluded, so
+                summing `ttv_gpus` across networks never counts a server twice).
             conflicts (list[IdentityConflict]): Conflicts seen.
             complete (bool): Whether the server-scan fetch was complete.
             duration (float): Seconds taken.
@@ -772,13 +1028,11 @@ class Engine:
         failed = [] if complete else [(SERVERSCAN_SOURCE, "api")]
         for error in errors:
             source, _, rest = error.partition(":")
-            if source in ("kube", "thanos"):
+            if source in ("kube", "thanos", "import"):
                 failed.append((source, rest.split(":", 1)[0]))
-        self.metrics.observe_decisions(report.decisions, report.servers)
+        self.metrics.observe_decisions(local, report.servers)
         priced = self.pricing.priced if self.pricing else frozenset()
-        self.metrics.observe_unpriced(
-            report.decisions, lambda raw: canonical_gpu_model(raw) in priced
-        )
+        self.metrics.observe_unpriced(local, lambda raw: canonical_gpu_model(raw) in priced)
         self.metrics.observe_scan(
             kind="engine",
             complete=complete and report.status in ("ok", "dry_run"),
@@ -790,6 +1044,83 @@ class Engine:
             dry_run=self.dry_run,
             failed_sources=failed,
         )
+
+
+def _own_network(snapshot: ThanosSnapshot, network: str | None) -> ThanosSnapshot:
+    """
+    Drop GPUs labelled with another network from a cluster's power readings (ADR-0012).
+
+    Args:
+        snapshot (ThanosSnapshot): The cluster's Thanos read.
+        network (str | None): The cluster's network; None keeps every reading.
+
+    Returns:
+        ThanosSnapshot: The read without the other network's GPUs.
+    """
+    if network is None:
+        return snapshot
+    return dataclasses.replace(
+        snapshot,
+        gpu_power_now={
+            u: r for u, r in snapshot.gpu_power_now.items() if r.network in ("", network)
+        },
+    )
+
+
+def _cluster_names(
+    decisions: Mapping[str, Decision], clusters: Sequence[ClusterSources]
+) -> set[str]:
+    """
+    Every cluster name this network uses: its configured clusters and those its servers name.
+
+    Args:
+        decisions (Mapping[str, Decision]): This network's decisions.
+        clusters (Sequence[ClusterSources]): Its configured clusters.
+
+    Returns:
+        set[str]: The names.
+    """
+    names = {c.conn.name for c in clusters}
+    for d in decisions.values():
+        for b in d.buckets:
+            for n in (b.cluster, b.evidence.get("cluster"), b.evidence.get("cluster_name")):
+                if isinstance(n, str) and n:
+                    names.add(n)
+    return names
+
+
+def _all_milestones(
+    asset_id: str,
+    servers: Mapping[str, ServerScanServer],
+    decisions: Mapping[str, Decision],
+    imported: Merged,
+    now: datetime,
+) -> list[Milestone]:
+    """
+    A server's first-time facts: from its server-scan record here, or from its import.
+
+    Args:
+        asset_id (str): The server.
+        servers (Mapping[str, ServerScanServer]): This network's server-scan records.
+        decisions (Mapping[str, Decision]): This scan's decisions, imports included.
+        imported (Merged): What the imports added.
+        now (datetime): Scan time.
+
+    Returns:
+        list[Milestone]: The facts; an imported server's `first_seen` is its first import here.
+    """
+    if asset_id in servers:
+        return _milestones(asset_id, servers[asset_id], decisions[asset_id], now)
+    return [
+        Milestone(
+            asset_id,
+            "first_seen",
+            now,
+            lower_bound=True,
+            evidence={"source": "ttv-engine", "network": imported.members.get(asset_id)},
+        ),
+        *(m for m in imported.milestones if m.asset_id == asset_id),
+    ]
 
 
 def _empty(asset_id: str, policy: Policy) -> Decision:

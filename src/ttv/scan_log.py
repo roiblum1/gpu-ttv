@@ -167,17 +167,20 @@ def waste_lines(
     servers: Mapping[str, ServerScanServer],
     networks: Mapping[str, str],
     sites: Mapping[str, str],
+    assets: Mapping[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """
     One line per network: GPUs by category now, and wasted GPUs per team.
 
-    A server not in a cluster takes its site's network (ADR-0010); else it is `unknown`.
+    A row takes its cluster's network, else its server's own (ADR-0012), else, for a server not
+    in a cluster, its site's (ADR-0010); else it is `unknown`.
 
     Args:
         decisions (Mapping[str, Decision]): This scan's decisions by asset id.
         servers (Mapping[str, ServerScanServer]): Their server-scan records.
         networks (Mapping[str, str]): Cluster → network.
         sites (Mapping[str, str]): Site → network.
+        assets (Mapping[str, str] | None): Server → its own network.
 
     Returns:
         list[dict[str, Any]]: The `scan.waste` fields, sorted by network.
@@ -188,6 +191,8 @@ def waste_lines(
         for b in d.buckets:
             cluster = b.cluster or b.evidence.get("cluster") or b.evidence.get("cluster_name")
             network = networks.get(cluster) if cluster else None
+            if network is None:
+                network = (assets or {}).get(asset_id)
             if network is None and not cluster and server and server.site_id:
                 network = sites.get(server.site_id)
             t = totals.setdefault(
