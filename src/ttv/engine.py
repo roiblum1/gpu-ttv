@@ -779,7 +779,7 @@ class Engine:
         assets: Mapping[str, tuple[str, str]],
     ) -> None:
         """
-        Write cluster, site and server networks and GPU power (writing scans only, ADR-0010/12).
+        Write networks, GPU power and its cards' idle floors (writing scans only, ADR-0010/12).
 
         Args:
             store (PostgresStore): The database.
@@ -798,6 +798,7 @@ class Engine:
             prune_before=now - self.power_history,
             now=now,
             assets=assets,
+            floors={m: self.policy.power.idle_floor(m) for m in {r.gpu_model for r in power}},
         )
         log.info(
             "networks",

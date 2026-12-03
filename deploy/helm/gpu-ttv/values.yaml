@@ -42,6 +42,16 @@ caBundle:
 
 # Business policy (schema: config/policy.example.yaml). Empty: the example policy is used, with the
 # provisional I1 objectives and the example target cluster; set the real one before the dry run.
+# The power page's idle floors (ADR-0010) go under power.idle_floors: your entries are checked first,
+# the built-in floors cover every card you leave out. A change restarts the engine and applies to past
+# readings too.
+#   policy:
+#     policy_version: ...                   # teams, target_clusters, ... as in the example
+#     power:
+#       idle_floors:
+#         - {pattern: "B300", watts: 185}    # watts one GPU draws with nothing running
+#         - {pattern: "L40S", watts: 33}     # a reading of your cards replaces the built-in estimate
+#         - {pattern: "T4", watts: null}     # null: no floor, the page says "No idle floor"
 policy: {}
 
 # Target clusters the engine reads (schema: config/clusters.example.yaml). Every name must be in the

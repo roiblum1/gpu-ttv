@@ -18,6 +18,9 @@ policy:
   teams: {PROVISIONING: Redbull, GPU_PLATFORM: POPAI, EMPTY: Samurai, SERVING: Apply, MACHINE_LEARNING: Machine Learning}
   stage_objectives: {PROVISIONING: 2d, GPU_PLATFORM: 1d, EMPTY: 1d, SERVING: 7d, MACHINE_LEARNING: 1d}
   target_clusters: [ocp4-prod-gpu-site1, ocp4-prod-gpu-site2]
+  power:
+    idle_floors:
+      - {pattern: B300, watts: 190}
 clusters:
   - name: ocp4-prod-gpu-site1
     api_url: https://api.ocp4-prod-gpu-site1.example.internal:6443

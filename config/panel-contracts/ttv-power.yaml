@@ -151,13 +151,15 @@ panels:
   expected: 'B200: network1 700 W, network2 400 W; H100 80GB HBM3: 350 W, 500 W; Unknown model: 100 W
     (Network unknown).'
 - id: 5
-  title: 'How hard the cards work: share of rated power, by card'
+  title: How hard the cards work, from idle to rated power, by card
   question: E08
   status: built
   audience: Senior managers
   decision: How busy each network's cards are, compared on the same scale.
-  definition: 'Per card and network: 100 × Σ rated_draw / Σ rated_watts over the readings in the range;
-    NULL when no GPU of the pair has a known rated power.'
+  definition: 'Per card and network over the readings in the range: 100 × Σ (rated_draw − rated_gpus ×
+    idle_watts) / Σ (rated_watts − rated_gpus × idle_watts), at least 0, where idle_watts is the card''s
+    idle floor (gpu_idle_floors, from the policy''s power.idle_floors); NULL when no GPU of the pair has a
+    known rated power, the card has no idle floor, or the floor is not below the rating.'
   unit: percent
   numerator: null
   denominator: null
@@ -173,23 +175,30 @@ panels:
   - gpu_power_samples.gpus
   - gpu_power_samples.watts
   - cluster_networks.network
+  - gpu_power_samples.rated_gpus
   - gpu_power_samples.rated_draw
   - gpu_power_samples.rated_watts
+  - gpu_idle_floors.idle_watts
   freshness: Every writing scan (every 5 min, TTV_SCAN_INTERVAL_SECONDS).
   baseline: null
   direction: neutral
   thresholds: null
   uncertainty: Rated power is the DCGM power limit, else the policy's rating by model; GPUs with no rating
-    are left out of the share.
-  missing_data: No bar when nothing is rated (the table says 'No rating'), never 0%.
+    are left out of the share. The idle floor is a fixed value per card type (the user's for H100, H200 and
+    B200; estimates for the rest until replaced), not a reading; a floor changed in the policy applies to
+    the whole history at the next start.
+  missing_data: No bar when nothing is rated or the card has no idle floor (the table says 'No rating' or
+    'No idle floor'), never 0%.
   value_kind: observed
   gate: core
-  privileges: SELECT on gpu_power_samples, cluster_networks, asset_networks, site_networks, assets
+  privileges: SELECT on gpu_power_samples, gpu_idle_floors, cluster_networks, asset_networks, site_networks,
+    assets
   cardinality: cards × networks
   drilldown: null
   action: null
   fixture: tests/test_dashboards_sql.py
-  expected: 'B200: network1 70%, network2 40%; H100 80GB HBM3: 50%, 71%; Unknown model: no bar.'
+  expected: 'Idle floors B200 185 W, H100 80 W. B200: network1 63%, network2 26%; H100 80GB HBM3: 44%,
+    68%; Unknown model: no bar.'
 - id: 6
   title: Cards by network
   question: E08
@@ -197,9 +206,10 @@ panels:
   audience: Senior managers
   decision: The numbers behind the bars, per network and card.
   definition: 'One row per network and card seen in the range or reporting now: GPUs reporting now and
-    power now (fresh latest readings, as #1), average watts per GPU (#4) and share of rated power (#5)
-    over the range.'
-  unit: GPUs, W per GPU, percent, kW
+    power now (fresh latest readings, as #1), average watts per GPU (#4), the card''s idle floor
+    (gpu_idle_floors, ''(estimate)'' when estimated) and the share from idle to rated power (#5) over the
+    range.'
+  unit: GPUs, W per GPU, W, percent, kW
   numerator: null
   denominator: null
   population: GPUs DCGM reports in the target clusters, by the engine's writing scans (gpu_power_samples).
@@ -214,23 +224,28 @@ panels:
   - gpu_power_samples.gpus
   - gpu_power_samples.watts
   - cluster_networks.network
+  - gpu_power_samples.rated_gpus
   - gpu_power_samples.rated_draw
   - gpu_power_samples.rated_watts
+  - gpu_idle_floors.gpu_model
+  - gpu_idle_floors.idle_watts
+  - gpu_idle_floors.estimated
   - scan_runs.started_at
   freshness: Every writing scan (every 5 min, TTV_SCAN_INTERVAL_SECONDS).
   baseline: null
   direction: neutral
   thresholds: null
   uncertainty: 'As #1, #4 and #5.'
-  missing_data: '''No rating'' when no GPU of the row has a rated power; ''No data'' when nothing fresh
-    is reported now; no rows before the first reading.'
+  missing_data: '''No rating'' when no GPU of the row has a rated power; ''No idle floor'' when the card
+    has none; ''No data'' when nothing fresh is reported now; no rows before the first reading.'
   value_kind: observed
   gate: core
-  privileges: SELECT on gpu_power_samples, cluster_networks, asset_networks, site_networks, assets, scan_runs
+  privileges: SELECT on gpu_power_samples, gpu_idle_floors, cluster_networks, asset_networks, site_networks,
+    assets, scan_runs
   cardinality: one row per network and card
   drilldown: null
   action: null
   fixture: tests/test_dashboards_sql.py
-  expected: network1 B200 8/700 W/70%/5.6 kW, H100 80GB HBM3 4/350 W/50%/1.4 kW; network2 B200 8/400 W/40%/3.2
-    kW, H100 80GB HBM3 No data/500 W/71%/No data; Network unknown, Unknown model 2/100 W/No rating/0.2
-    kW.
+  expected: network1 B200 8/700 W/185 W/63%/5.6 kW, H100 80GB HBM3 4/350 W/80 W/44%/1.4 kW; network2 B200
+    8/400 W/185 W/26%/3.2 kW, H100 80GB HBM3 No data/500 W/80 W/68%/No data; Network unknown, Unknown
+    model 2/100 W/No idle floor/No rating/0.2 kW.

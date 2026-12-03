@@ -308,6 +308,8 @@ def test_generated_config_files_load_in_the_engine(
     assert len(stages) == 5
     for policy in policies:
         assert set(policy.teams) == set(policy.stage_objectives) == stages
+    assert policies[1].power.idle_floor("NVIDIA B300 SXM6 AC") == (190, False)  # from the values
+    assert policies[1].power.idle_floor("NVIDIA H100 80GB HBM3") == (80, False)  # built-in
     clusters_file = ClustersFile.model_validate(
         yaml.safe_load(config_map_file(full_docs, "-clusters", "clusters.yaml"))
     )

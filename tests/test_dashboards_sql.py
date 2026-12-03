@@ -367,7 +367,8 @@ def _seed_power(conn: Conn, now: datetime) -> None:
     network1 (C1): 8 B200 at 700 W each (rated 1,000 W: 70%) and 4 H100 at 350 W (rated 700 W:
     50%), 7.0 kW; C1 missed the scan 30 h ago. network2: C2's 8 B200 at 400 W (40%), 3.2 kW, and
     C3's 8 H100 at 500 W (71%), 4.0 kW, silent for the last 2 h. LAB: 2 GPUs with no model label
-    at 100 W and no known rating, in no known network.
+    at 100 W and no known rating, in no known network. Idle floors: B200 185 W, H100 80 W, none for
+    the unlabelled GPUs.
 
     Args:
         conn (Conn): Connection.
@@ -390,6 +391,11 @@ def _seed_power(conn: Conn, now: datetime) -> None:
             "INSERT INTO gpu_power_samples (observed_at, cluster, gpu_model, gpus, watts,"
             " rated_gpus, rated_draw, rated_watts) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
             rows,
+        )
+        cur.executemany(
+            "INSERT INTO gpu_idle_floors (gpu_model, idle_watts, estimated, updated_at)"
+            " VALUES (%s, %s, false, %s)",
+            [(B200_DCGM, 185.0, now), (H100_DCGM, 80.0, now), ("(unknown)", None, now)],
         )
 
 
@@ -1364,30 +1370,74 @@ def test_average_power_per_gpu_by_card(db: tuple[Conn, Seed]) -> None:
     ]  # fmt: skip
 
 
-def test_share_of_rated_power_by_card(db: tuple[Conn, Seed]) -> None:
-    """Drawn / rated power over the period; no rating gives no bar, never 0%."""
+def test_share_from_idle_to_rated_power_by_card(db: tuple[Conn, Seed]) -> None:
+    """(Drawn - idle floor) / (rated - idle floor); no rating gives no bar, never 0%."""
     rows = _panel(db, "ttv-power", 5)
     assert [(r["Card"], r["Network"]) for r in rows] == CARD_PAIRS
-    assert [r["Share of rated power"] for r in rows] == [
-        pytest.approx(70), pytest.approx(40), None,
-        pytest.approx(50), pytest.approx(100 * 500 / 700), None,
-        None, None, None,  # the LAB GPUs have no known rating
+    assert [r["Share above idle"] for r in rows] == [
+        pytest.approx(100 * (700 - 185) / (1000 - 185)),  # network1 B200: 63.2%
+        pytest.approx(100 * (400 - 185) / (1000 - 185)), None,  # network2: 26.4%
+        pytest.approx(100 * (350 - 80) / (700 - 80)),  # network1 H100: 43.5%
+        pytest.approx(100 * (500 - 80) / (700 - 80)), None,  # network2: 67.7%
+        None, None, None,  # the LAB GPUs have no known rating and no idle floor
     ]  # fmt: skip
 
 
 POWER_COLS = ("Network", "Card", "GPUs reporting now", "Average watts per GPU (period)",
-              "Share of rated power (period)", "Power now")  # fmt: skip
+              "Idle floor", "Share above idle (period)", "Power now")  # fmt: skip
 
 
 def test_cards_by_network_table(db: tuple[Conn, Seed]) -> None:
-    """One row per network and card; 'No rating' and no reading now are never 0."""
+    """One row per network and card; 'No rating', 'No idle floor' and no reading now are never 0."""
     rows = [tuple(r[c] for c in POWER_COLS) for r in _panel(db, "ttv-power", 6)]
     assert rows == [
-        (N1, "B200", 8, pytest.approx(700), "70%", pytest.approx(5.6)),
-        (N1, H100_CARD, 4, pytest.approx(350), "50%", pytest.approx(1.4)),
-        (N2, "B200", 8, pytest.approx(400), "40%", pytest.approx(3.2)),
-        (N2, H100_CARD, None, pytest.approx(500), "71%", None),  # C3: no reading now
-        (UNKNOWN_NET, "Unknown model", 2, pytest.approx(100), "No rating", pytest.approx(0.2)),
-    ]
+        (N1, "B200", 8, pytest.approx(700), "185 W", "63%", pytest.approx(5.6)),
+        (N1, H100_CARD, 4, pytest.approx(350), "80 W", "44%", pytest.approx(1.4)),
+        (N2, "B200", 8, pytest.approx(400), "185 W", "26%", pytest.approx(3.2)),
+        (N2, H100_CARD, None, pytest.approx(500), "80 W", "68%", None),  # C3: no reading now
+        (UNKNOWN_NET, "Unknown model", 2, pytest.approx(100), "No idle floor", "No rating",
+         pytest.approx(0.2)),
+    ]  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("floor", "estimated", "shown", "share", "bar"),
+    [
+        (None, False, "No idle floor", "No idle floor", None),
+        (35.0, True, "35 W (estimate)", "47%", 100 * (350 - 35) / (700 - 35)),
+        (900.0, False, "900 W", "Floor not below rating", None),
+        (400.0, False, "400 W", "0%", 0),  # drawing less than the floor: never below 0%
+    ],
+    ids=["unknown", "estimated", "not-below-rating", "above-the-draw"],
+)
+def test_the_idle_floor_as_the_table_shows_it(
+    db: tuple[Conn, Seed],
+    floor: float | None,
+    estimated: bool,
+    shown: str,
+    share: str,
+    bar: float | None,
+) -> None:
+    """A card with no floor, an estimated one, or one at or above the rating or the draw."""
+    conn, _ = db
+    (before,) = conn.execute(
+        "SELECT idle_watts, estimated FROM gpu_idle_floors WHERE gpu_model = %s", (H100_DCGM,)
+    ).fetchall()
+    conn.execute(
+        "UPDATE gpu_idle_floors SET idle_watts = %s, estimated = %s WHERE gpu_model = %s",
+        (floor, estimated, H100_DCGM),
+    )
+    try:
+        table = _panel(db, "ttv-power", 6, scope={"net2": NONE})
+        bars = _panel(db, "ttv-power", 5, scope={"net2": NONE})
+    finally:
+        conn.execute(
+            "UPDATE gpu_idle_floors SET idle_watts = %s, estimated = %s WHERE gpu_model = %s",
+            (before["idle_watts"], before["estimated"], H100_DCGM),
+        )
+    [h100] = [r for r in table if r["Card"] == H100_CARD]
+    assert (h100["Idle floor"], h100["Share above idle (period)"]) == (shown, share)
+    [h100_bar] = [r["Share above idle"] for r in bars if r["Card"] == H100_CARD]
+    assert h100_bar == (None if bar is None else pytest.approx(bar))
     network1 = _panel(db, "ttv-power", 6, scope={"net2": NONE})
     assert [(r["Network"], r["Card"]) for r in network1] == [(N1, "B200"), (N1, H100_CARD)]

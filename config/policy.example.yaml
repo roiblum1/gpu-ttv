@@ -81,6 +81,19 @@ exclusions:
 #   ratings:                                 # first match wins; the defaults cover B300 ... T4
 #     - {pattern: "H100 PCIe", watts: 350}
 #     - {pattern: "H100", watts: 700}
+#   # The power page's 0%: what one GPU of a card type draws with nothing running (ADR-0010). Its "how hard
+#   # the cards work" is (drawn - floor) / (rated - floor). These entries come before the built-in floors
+#   # (H100 80, H200 115, B200 and B300 185 W from the user; estimates for the rest; none for H200 NVL,
+#   # RTX PRO 6000, A16), first match wins: an entry changes only the cards it matches ("H100" also matches
+#   # "H100 PCIe"). watts: null = no floor (no bar, "No idle floor"); estimated: true shows "(estimate)".
+#   # To read your cards' real floors, run in a Thanos that has DCGM:
+#   #   min by (modelName) (quantile_over_time(0.05, DCGM_FI_DEV_POWER_USAGE[7d]))
+#   # (each GPU's lowest 5% over 7 days, the lowest GPU per card; use [1d] if it is slow).
+#   idle_floors:
+#     - {pattern: "B300", watts: 185}
+#     - {pattern: "L40S", watts: 33}                # a reading replaces the built-in estimate
+#     - {pattern: "A16", watts: 20, estimated: true}
+#     - {pattern: "T4", watts: null}
 
 # Node pools recorded on intervals: the first matching node selector names the pool.
 pools: []

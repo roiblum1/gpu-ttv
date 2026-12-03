@@ -218,6 +218,77 @@ DEFAULT_POWER_RATINGS: tuple[PowerRating, ...] = tuple(
 )
 
 
+class IdleFloor(BaseModel):
+    """
+    What one GPU of a card type draws with nothing running: the power page's 0% (ADR-0010).
+
+    Attributes:
+        pattern (str): Case-insensitive regex searched in DCGM's `modelName` (first match wins).
+        watts (float | None): Idle draw per GPU; None when unknown (stops a later, broader
+            pattern from matching, e.g. `H200 NVL` before `H200`, or a built-in floor).
+        estimated (bool): The value is an estimate, not a reading of these cards; the power
+            page says so.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    pattern: str = Field(min_length=1)
+    watts: float | None = Field(ge=0)
+    estimated: bool = False
+
+    @field_validator("pattern")
+    @classmethod
+    def _compiles(cls, value: str) -> str:
+        """
+        Refuse a pattern that is not a valid regex.
+
+        Args:
+            value (str): The pattern.
+
+        Returns:
+            str: The pattern, unchanged.
+
+        Raises:
+            ValueError: It does not compile.
+        """
+        try:
+            re.compile(value)
+        except re.error as exc:
+            raise ValueError(f"not a valid regex: {exc}") from exc
+        return value
+
+
+# H100, H200, B200 and B300 (= B200) are the user's values (2026-12-02/03); the rest estimate a
+# card's draw with no process on it (not measured here): replace them with readings of your cards,
+# as policy.example.yaml shows. None: unknown, no floor.
+DEFAULT_IDLE_FLOORS: tuple[IdleFloor, ...] = (
+    *(
+        IdleFloor(pattern=p, watts=w)
+        for p, w in (("B300", 185), ("B200", 185), ("H200 NVL", None), ("H200", 115))
+    ),
+    *(IdleFloor(pattern=p, watts=50, estimated=True) for p in ("H100 NVL", "H100 PCIe", "H800")),
+    IdleFloor(pattern="H100", watts=80),
+    *(
+        IdleFloor(pattern=p, watts=w, estimated=True)
+        for p, w in (
+            ("A100.*PCIe", 35),
+            ("A100", 55),
+            ("A800", 35),
+            ("L40S", 35),
+            ("L40", 30),
+            (r"L4\b", 16),
+            (r"A10\b", 20),
+            ("A30", 30),
+            ("A40", 30),
+            ("T4", 10),
+            ("V100.*PCIe", 30),
+            ("V100", 40),
+            ("P100", 30),
+        )
+    ),
+)
+
+
 class PowerPolicy(BaseModel):
     """
     GPU power as a second sign of work (ADR-0009), as a share of each GPU's rated power.
@@ -231,12 +302,32 @@ class PowerPolicy(BaseModel):
             its 24 h average stays below it, and an empty GPU whose peak reaches it is in use
             by something unseen. None turns power off.
         ratings (list[PowerRating]): Rated power by model name, first match wins.
+        idle_floors (list[IdleFloor]): Idle draw by model name, checked before the built-in
+            floors (first match wins), so an entry changes only the cards it matches; only the
+            power page uses it, never the threshold above.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     threshold: float | None = Field(default=0.25, gt=0, le=1)
     ratings: list[PowerRating] = Field(default_factory=lambda: list(DEFAULT_POWER_RATINGS))
+    idle_floors: list[IdleFloor] = Field(default_factory=list)
+
+    def idle_floor(self, model: str) -> tuple[float | None, bool]:
+        """
+        A GPU model's idle floor: this policy's entries first, then the built-in floors.
+
+        Args:
+            model (str): DCGM `modelName`, e.g. `NVIDIA H100 80GB HBM3`.
+
+        Returns:
+            tuple[float | None, bool]: Watts per GPU (None when unknown or nothing matches) and
+                whether the value is an estimate.
+        """
+        for f in (*self.idle_floors, *DEFAULT_IDLE_FLOORS):
+            if re.search(f.pattern, model, re.IGNORECASE):
+                return f.watts, f.estimated and f.watts is not None
+        return None, False
 
     def rated_watts(self, model: str) -> float | None:
         """

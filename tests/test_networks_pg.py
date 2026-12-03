@@ -239,6 +239,9 @@ async def test_network2_results_land_in_network1s_database_then_turn_unknown(
     ]
     assert await rows(store, "SELECT * FROM workloads_now") == []
     assert len(await rows(store, "SELECT * FROM gpu_power_samples")) == 1
+    assert await rows(store, "SELECT gpu_model, idle_watts, estimated FROM gpu_idle_floors") == [
+        {"gpu_model": H100, "idle_watts": 80.0, "estimated": False}
+    ], "each card in the readings gets its floor from the policy (the user's H100 value)"
     assert await rows(
         store,
         "SELECT DISTINCT ttv_network(evidence ->> 'cluster_name', asset_id) AS n"
@@ -261,4 +264,45 @@ async def test_the_upgrade_lets_the_grafana_reader_read_server_networks(
     assert await rows(
         store,
         "SELECT has_table_privilege('ttv_test_reader', 'asset_networks', 'SELECT') AS ok",
+    ) == [{"ok": True}]
+
+
+async def test_a_start_refreshes_every_recorded_cards_floor(store: PostgresStore) -> None:
+    """A floor changed in the policy applies to every reading of that card, old ones included."""
+    await store.conn.execute(
+        "INSERT INTO gpu_power_samples (observed_at, cluster, gpu_model, gpus, watts, rated_gpus,"
+        " rated_draw, rated_watts) VALUES (%s, 'c1', 'Tesla T4', 4, 160, 4, 160, 280),"
+        " (%s, 'c1', '(unknown)', 2, 200, 0, 0, 0)",
+        (T0, T0),
+    )
+    await store.conn.execute(
+        "INSERT INTO gpu_idle_floors VALUES"
+        " ('NVIDIA L4', 16, true, %s), ('Tesla T4', 10, true, %s)",
+        (T0, T0),
+    )
+    floors = {"Tesla T4": (9.0, False), "NVIDIA L4": (16.0, True)}
+    later = T0 + timedelta(days=1)
+    assert await store.refresh_idle_floors(lambda m: floors.get(m, (None, False)), later) == 3
+    assert await rows(store, 'SELECT * FROM gpu_idle_floors ORDER BY gpu_model COLLATE "C"') == [
+        {"gpu_model": "(unknown)", "idle_watts": None, "estimated": False, "updated_at": later},
+        {"gpu_model": "NVIDIA L4", "idle_watts": 16.0, "estimated": True, "updated_at": T0},
+        {"gpu_model": "Tesla T4", "idle_watts": 9.0, "estimated": False, "updated_at": later},
+    ]
+
+
+async def test_the_upgrade_lets_the_grafana_reader_read_the_idle_floors(
+    store: PostgresStore,
+) -> None:
+    """Migration 0010 copies gpu_power_samples' SELECT grants, so the power page keeps working."""
+    await store.conn.execute(
+        "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'ttv_test_reader')"
+        " THEN CREATE ROLE ttv_test_reader; END IF; END $$"
+    )
+    await store.conn.execute("REVOKE ALL ON gpu_idle_floors FROM ttv_test_reader")
+    await store.conn.execute("GRANT SELECT ON gpu_power_samples TO ttv_test_reader")
+    migration = (MIGRATIONS / "0010_idle_floors.sql").read_text()
+    await store.conn.execute(cast(LiteralString, migration))  # repo-owned SQL, run again
+    assert await rows(
+        store,
+        "SELECT has_table_privilege('ttv_test_reader', 'gpu_idle_floors', 'SELECT') AS ok",
     ) == [{"ok": True}]

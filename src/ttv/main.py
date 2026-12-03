@@ -117,6 +117,8 @@ async def _run(args: argparse.Namespace) -> int:
     if store and not settings.dry_run:
         seen = await store.refresh_gpu_aliases(canonical_gpu_model, now)
         log.info("pricing.aliases_refreshed", raw_models=seen)
+        cards = await store.refresh_idle_floors(policy.power.idle_floor, now)
+        log.info("power.idle_floors_refreshed", card_models=cards)
 
     source = ServerScanSource(
         settings.serverscan_url,

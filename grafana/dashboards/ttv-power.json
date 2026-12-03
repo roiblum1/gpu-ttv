@@ -561,8 +561,8 @@
     {
       "type": "barchart",
       "id": 5,
-      "title": "How hard the cards work: share of rated power, by card",
-      "description": "The power each card's GPUs drew as a share of their rated power (the power limit, else the card's rating), averaged over the selected period, by network. The average includes GPUs with nothing running on them, so read it as how busy that network's cards are: 70% means its B200s drew 70% of what they can. A card with no known rating has no bar; the table below says 'No rating'.",
+      "title": "How hard the cards work, from idle to rated power, by card",
+      "description": "How hard each card's GPUs worked over the selected period, by network. 0% is the card's idle floor (what one GPU draws with nothing running, a fixed value per card type) and 100% its rated power (the power limit, else the card's rating): (drawn − idle floor) ÷ (rated − idle floor). It includes GPUs with nothing running on them, so read it as how busy that network's cards are: 60% means its B200s used 60% of the power they can add above idle. A card with no known rating or no idle floor has no bar; the table below says which, and whether a floor is an estimate.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "ttv-postgres"
@@ -684,7 +684,7 @@
           "options": {
             "columnField": "Network",
             "rowField": "Card",
-            "valueField": "Share of rated power",
+            "valueField": "Share above idle",
             "emptyValue": "null"
           }
         }
@@ -699,7 +699,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "WITH u AS MATERIALIZED (\n  SELECT DISTINCT p.cluster FROM gpu_power_samples p WHERE $__timeFilter(p.observed_at)\n), cl AS MATERIALIZED (\n  SELECT u.cluster, coalesce(ttv_network(u.cluster, NULL), 'Network unknown') AS network\n  FROM u\n  WHERE ttv_in_scope(u.cluster, NULL, ARRAY[$net1, $net2]::text[])\n), d AS (\n  SELECT CASE WHEN p.gpu_model = '(unknown)' THEN 'Unknown model' ELSE regexp_replace(p.gpu_model, '^NVIDIA ', '') END AS card, cl.network,\n         sum(p.watts) AS watts, sum(p.gpus) AS gpus, sum(p.rated_draw) AS draw, sum(p.rated_watts) AS rated\n  FROM gpu_power_samples p\n  JOIN cl ON cl.cluster = p.cluster\n  WHERE $__timeFilter(p.observed_at)\n  GROUP BY 1, cl.network\n), cards AS (\n  SELECT d.card, sum(d.gpus) AS weight FROM d GROUP BY d.card\n), nets AS (\n  SELECT DISTINCT d.network FROM d\n)\nSELECT c.card AS \"Card\", n.network AS \"Network\", 100 * d.draw / nullif(d.rated, 0) AS \"Share of rated power\"\nFROM cards c\nCROSS JOIN nets n\nLEFT JOIN d ON d.card = c.card AND d.network = n.network\nORDER BY c.weight DESC, c.card, n.network = 'Network unknown', n.network"
+          "rawSql": "WITH u AS MATERIALIZED (\n  SELECT DISTINCT p.cluster FROM gpu_power_samples p WHERE $__timeFilter(p.observed_at)\n), cl AS MATERIALIZED (\n  SELECT u.cluster, coalesce(ttv_network(u.cluster, NULL), 'Network unknown') AS network\n  FROM u\n  WHERE ttv_in_scope(u.cluster, NULL, ARRAY[$net1, $net2]::text[])\n), d AS (\n  SELECT CASE WHEN p.gpu_model = '(unknown)' THEN 'Unknown model' ELSE regexp_replace(p.gpu_model, '^NVIDIA ', '') END AS card, cl.network,\n         sum(p.gpus) AS gpus,\n         sum(p.rated_draw - p.rated_gpus * fl.idle_watts) AS above, sum(p.rated_watts - p.rated_gpus * fl.idle_watts) AS span\n  FROM gpu_power_samples p\n  JOIN cl ON cl.cluster = p.cluster\n  LEFT JOIN gpu_idle_floors fl ON fl.gpu_model = p.gpu_model\n  WHERE $__timeFilter(p.observed_at)\n  GROUP BY 1, cl.network\n), cards AS (\n  SELECT d.card, sum(d.gpus) AS weight FROM d GROUP BY d.card\n), nets AS (\n  SELECT DISTINCT d.network FROM d\n)\nSELECT c.card AS \"Card\", n.network AS \"Network\",\n       CASE WHEN d.span > 0 THEN greatest(0, 100 * d.above / d.span) END AS \"Share above idle\"\nFROM cards c\nCROSS JOIN nets n\nLEFT JOIN d ON d.card = c.card AND d.network = n.network\nORDER BY c.weight DESC, c.card, n.network = 'Network unknown', n.network"
         }
       ]
     },
@@ -707,7 +707,7 @@
       "type": "table",
       "id": 6,
       "title": "Cards by network",
-      "description": "One row per network and card: the GPUs reporting now, the average watts per GPU and the share of rated power over the selected period, and the power those GPUs draw now in kilowatts (kW). 'No rating': no rated power is known for these GPUs. 'No data': no recent reading.",
+      "description": "One row per network and card: the GPUs reporting now, the average watts per GPU over the selected period, the card's idle floor (what one GPU draws with nothing running; '(estimate)' when it is not a reading of these cards), how hard the cards worked as a share of the range from idle to rated power over the period, and the power those GPUs draw now in kilowatts (kW). 'No rating': no rated power is known for these GPUs. 'No idle floor': none is set for this card. 'No data': no recent reading.",
       "datasource": {
         "type": "grafana-postgresql-datasource",
         "uid": "ttv-postgres"
@@ -820,7 +820,23 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "Share of rated power (period)"
+              "options": "Idle floor"
+            },
+            "properties": [
+              {
+                "id": "custom.align",
+                "value": "right"
+              },
+              {
+                "id": "custom.width",
+                "value": 140
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Share above idle (period)"
             },
             "properties": [
               {
@@ -869,7 +885,7 @@
           "editorMode": "code",
           "format": "table",
           "rawQuery": true,
-          "rawSql": "WITH u AS MATERIALIZED (\n  SELECT p.cluster FROM gpu_power_samples p\n  WHERE p.observed_at > now() - interval '30 days' OR $__timeFilter(p.observed_at)\n  UNION\n  SELECT cn.cluster FROM cluster_networks cn WHERE cn.updated_at > now() - interval '30 days'\n), cl AS MATERIALIZED (\n  SELECT u.cluster, coalesce(ttv_network(u.cluster, NULL), 'Network unknown') AS network,\n         (SELECT max(p.observed_at) FROM gpu_power_samples p WHERE p.cluster = u.cluster) AS last_at\n  FROM u\n  WHERE ttv_in_scope(u.cluster, NULL, ARRAY[$net1, $net2]::text[])\n), f AS (\n  SELECT cl.*, (cl.last_at >= (SELECT max(started_at) FROM scan_runs WHERE kind = 'engine' AND status IN ('ok', 'partial')) OR cl.last_at > now() - interval '15 minutes') IS TRUE AS fresh\n  FROM cl\n), now_ AS (\n  SELECT f.network, CASE WHEN p.gpu_model = '(unknown)' THEN 'Unknown model' ELSE regexp_replace(p.gpu_model, '^NVIDIA ', '') END AS card, sum(p.gpus) AS gpus, sum(p.watts) AS watts\n  FROM f\n  JOIN gpu_power_samples p ON p.cluster = f.cluster AND p.observed_at = f.last_at\n  WHERE f.fresh\n  GROUP BY 1, 2\n), per AS (\n  SELECT f.network, CASE WHEN p.gpu_model = '(unknown)' THEN 'Unknown model' ELSE regexp_replace(p.gpu_model, '^NVIDIA ', '') END AS card,\n         sum(p.watts) AS watts, sum(p.gpus) AS gpus, sum(p.rated_draw) AS draw, sum(p.rated_watts) AS rated\n  FROM f\n  JOIN gpu_power_samples p ON p.cluster = f.cluster\n  WHERE $__timeFilter(p.observed_at)\n  GROUP BY 1, 2\n), x AS (\n  SELECT coalesce(per.network, n.network) AS network, coalesce(per.card, n.card) AS card,\n         n.gpus AS gpus_now, n.watts AS watts_now, per.watts, per.gpus, per.draw, per.rated\n  FROM per\n  FULL JOIN now_ n ON n.network = per.network AND n.card = per.card\n)\nSELECT x.network AS \"Network\",\n       x.card AS \"Card\",\n       x.gpus_now AS \"GPUs reporting now\",\n       x.watts / x.gpus AS \"Average watts per GPU (period)\",\n       CASE WHEN x.gpus IS NULL THEN NULL\n            WHEN x.rated = 0 THEN 'No rating'\n            ELSE to_char(100 * x.draw / x.rated, 'FM990') || '%' END AS \"Share of rated power (period)\",\n       x.watts_now / 1000 AS \"Power now\"\nFROM x\nORDER BY x.network = 'Network unknown', x.network, coalesce(x.gpus_now, 0) DESC, x.gpus DESC NULLS LAST, x.card"
+          "rawSql": "WITH u AS MATERIALIZED (\n  SELECT p.cluster FROM gpu_power_samples p\n  WHERE p.observed_at > now() - interval '30 days' OR $__timeFilter(p.observed_at)\n  UNION\n  SELECT cn.cluster FROM cluster_networks cn WHERE cn.updated_at > now() - interval '30 days'\n), cl AS MATERIALIZED (\n  SELECT u.cluster, coalesce(ttv_network(u.cluster, NULL), 'Network unknown') AS network,\n         (SELECT max(p.observed_at) FROM gpu_power_samples p WHERE p.cluster = u.cluster) AS last_at\n  FROM u\n  WHERE ttv_in_scope(u.cluster, NULL, ARRAY[$net1, $net2]::text[])\n), f AS (\n  SELECT cl.*, (cl.last_at >= (SELECT max(started_at) FROM scan_runs WHERE kind = 'engine' AND status IN ('ok', 'partial')) OR cl.last_at > now() - interval '15 minutes') IS TRUE AS fresh\n  FROM cl\n), now_ AS (\n  SELECT f.network, CASE WHEN p.gpu_model = '(unknown)' THEN 'Unknown model' ELSE regexp_replace(p.gpu_model, '^NVIDIA ', '') END AS card, sum(p.gpus) AS gpus, sum(p.watts) AS watts\n  FROM f\n  JOIN gpu_power_samples p ON p.cluster = f.cluster AND p.observed_at = f.last_at\n  WHERE f.fresh\n  GROUP BY 1, 2\n), per AS (\n  SELECT f.network, CASE WHEN p.gpu_model = '(unknown)' THEN 'Unknown model' ELSE regexp_replace(p.gpu_model, '^NVIDIA ', '') END AS card,\n         sum(p.watts) AS watts, sum(p.gpus) AS gpus, sum(p.rated_watts) AS rated,\n         sum(p.rated_draw - p.rated_gpus * fl.idle_watts) AS above, sum(p.rated_watts - p.rated_gpus * fl.idle_watts) AS span\n  FROM f\n  JOIN gpu_power_samples p ON p.cluster = f.cluster\n  LEFT JOIN gpu_idle_floors fl ON fl.gpu_model = p.gpu_model\n  WHERE $__timeFilter(p.observed_at)\n  GROUP BY 1, 2\n), floors AS (\n  SELECT CASE WHEN fl.gpu_model = '(unknown)' THEN 'Unknown model' ELSE regexp_replace(fl.gpu_model, '^NVIDIA ', '') END AS card,\n         max(fl.idle_watts) AS idle_watts, bool_or(fl.estimated) AS estimated\n  FROM gpu_idle_floors fl\n  GROUP BY 1\n), x AS (\n  SELECT coalesce(per.network, n.network) AS network, coalesce(per.card, n.card) AS card,\n         n.gpus AS gpus_now, n.watts AS watts_now, per.watts, per.gpus, per.rated, per.above, per.span\n  FROM per\n  FULL JOIN now_ n ON n.network = per.network AND n.card = per.card\n)\nSELECT x.network AS \"Network\",\n       x.card AS \"Card\",\n       x.gpus_now AS \"GPUs reporting now\",\n       x.watts / x.gpus AS \"Average watts per GPU (period)\",\n       CASE WHEN fl.idle_watts IS NULL THEN 'No idle floor'\n            ELSE to_char(fl.idle_watts, 'FM99990') || ' W' || CASE WHEN fl.estimated THEN ' (estimate)' ELSE '' END END AS \"Idle floor\",\n       CASE WHEN x.gpus IS NULL THEN NULL\n            WHEN x.rated = 0 THEN 'No rating'\n            WHEN x.span IS NULL THEN 'No idle floor'\n            WHEN x.span <= 0 THEN 'Floor not below rating'\n            ELSE to_char(greatest(0, 100 * x.above / x.span), 'FM990') || '%' END AS \"Share above idle (period)\",\n       x.watts_now / 1000 AS \"Power now\"\nFROM x\nLEFT JOIN floors fl ON fl.card = x.card\nORDER BY x.network = 'Network unknown', x.network, coalesce(x.gpus_now, 0) DESC, x.gpus DESC NULLS LAST, x.card"
         }
       ]
     }

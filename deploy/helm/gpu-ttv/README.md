@@ -106,6 +106,13 @@ grafana:
 - **What the chart checks.** Exactly two names, different from each other. Each name starts with a letter or digit and holds only letters, digits, `_`, `.` and `-`, at most 63 characters, because it is written into the dashboards' SQL and JSON.
 - **How.** The dashboard files carry the placeholders `@@TTV_NETWORK_1@@` and `@@TTV_NETWORK_2@@` in the two dropdowns and in the power charts' colours (first network blue, second orange) only; `templates/grafana.yaml` replaces them. Mounting `grafana/dashboards/` without the chart needs the same replacement (`grafana/README.md`, "Install").
 
+## Upgrading from 0.5.x
+
+0.6.0 measures the power page's "how hard the cards work" from each card's idle floor (ADR-0010).
+- Take the Postgres backup first. At start the engine applies `migrations/0010_idle_floors.sql`, which adds the `gpu_idle_floors` table. It grants `SELECT` on it to every role that could already read `gpu_power_samples` (the Grafana user); check it if your reader gets its rights another way.
+- The built-in floors hold H100 80 W, H200 115 W, B200 and B300 185 W, and estimates for the other cards, shown as "(estimate)". To change them, set `policy.power.idle_floors` in your values (`values.yaml` shows an example) and bump `policy_version`: your entries are checked first and change only the cards they match (`H100` also matches `H100 PCIe`), the built-in floors cover the rest, and `watts: null` removes a card's floor. After `helm upgrade` the engine restarts and the new floors apply to past readings too. `config/policy.example.yaml` shows a query that reads your cards' real floors.
+- The metrics sent between the networks do not change: only network1, where Grafana runs, needs 0.6.0 for the page. Network2 may stay on 0.5.x.
+
 ## Upgrading from 0.4.x
 
 0.5.0 runs one install per network; network2 sends its results to network1 as metrics (ADR-0012).

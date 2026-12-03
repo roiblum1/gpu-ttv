@@ -21,6 +21,8 @@ from ttv.pricing.catalog import CATALOG_VERSION
 from ttv.sources.serverscan import CachedDetail
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations"
+# A card model's idle floor: (watts per GPU or None when unknown, whether the value is estimated).
+type IdleFloorValue = tuple[float | None, bool]
 # One active engine: a session-level advisory lock on this key (AGENT.md §20.1).
 LEADER_LOCK_KEY = 7_211_042_301
 _DICT_ROWS: Any = dict_row  # Any: ty mis-resolves psycopg's row-factory overloads
@@ -137,6 +139,15 @@ VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
 ON CONFLICT (observed_at, cluster, gpu_model) DO UPDATE SET
     gpus = EXCLUDED.gpus, watts = EXCLUDED.watts, rated_gpus = EXCLUDED.rated_gpus,
     rated_draw = EXCLUDED.rated_draw, rated_watts = EXCLUDED.rated_watts
+"""
+_UPSERT_IDLE_FLOOR = """
+INSERT INTO gpu_idle_floors (gpu_model, idle_watts, estimated, updated_at)
+VALUES (%s, %s, %s, %s)
+ON CONFLICT (gpu_model) DO UPDATE SET
+    idle_watts = EXCLUDED.idle_watts, estimated = EXCLUDED.estimated,
+    updated_at = EXCLUDED.updated_at
+WHERE (gpu_idle_floors.idle_watts, gpu_idle_floors.estimated)
+      IS DISTINCT FROM (EXCLUDED.idle_watts, EXCLUDED.estimated)
 """
 _INSERT_WORKLOAD = """
 INSERT INTO workloads_now (cluster, holder_ref, reason_code, category, kind, runai, stage,
@@ -670,6 +681,7 @@ class PostgresStore:
         prune_before: datetime,
         now: datetime,
         assets: Mapping[str, tuple[str, str]] | None = None,
+        floors: Mapping[str, IdleFloorValue] | None = None,
     ) -> None:
         """
         Store this scan's cluster, site and server networks and GPU power, in one transaction.
@@ -684,8 +696,11 @@ class PostgresStore:
             now (datetime): Scan time.
             assets (Mapping[str, tuple[str, str]] | None): Server → `(network, source)`; servers
                 without an `assets` row are skipped, others keep their recorded network.
+            floors (Mapping[str, IdleFloorValue] | None): Idle floor of each card model in
+                `power`, from the policy (ADR-0010).
         """
         async with self.conn.transaction():
+            await self._upsert_floors(floors or {}, now)
             for cluster, (network, source) in sorted(clusters.items()):
                 await self.conn.execute(_UPSERT_CLUSTER_NETWORK, (cluster, network, source, now))
             for asset_id, (network, source) in sorted((assets or {}).items()):
@@ -717,6 +732,39 @@ class PostgresStore:
             await self.conn.execute(
                 "DELETE FROM gpu_power_samples WHERE observed_at < %s", (prune_before,)
             )
+
+    async def _upsert_floors(self, floors: Mapping[str, IdleFloorValue], now: datetime) -> None:
+        """
+        Record each card model's idle floor; unchanged rows keep their `updated_at`.
+
+        Args:
+            floors (Mapping[str, IdleFloorValue]): DCGM model name → `(watts, estimated)`.
+            now (datetime): Time of a change.
+        """
+        for model, (watts, estimated) in sorted(floors.items()):
+            await self.conn.execute(_UPSERT_IDLE_FLOOR, (model, watts, estimated, now))
+
+    async def refresh_idle_floors(
+        self, floor: Callable[[str], IdleFloorValue], now: datetime
+    ) -> int:
+        """
+        Re-read every recorded card model's idle floor from the policy (startup).
+
+        Args:
+            floor (Callable[[str], IdleFloorValue]): DCGM model name → `(watts, estimated)`.
+            now (datetime): Time of a change.
+
+        Returns:
+            int: Card models seen.
+        """
+        rows = await self._all(
+            "SELECT gpu_model FROM gpu_idle_floors"
+            " UNION SELECT DISTINCT gpu_model FROM gpu_power_samples"
+        )
+        floors = {r["gpu_model"]: floor(r["gpu_model"]) for r in rows}
+        async with self.conn.transaction():
+            await self._upsert_floors(floors, now)
+        return len(floors)
 
     async def _upsert_aliases(self, aliases: Mapping[str, str | None], now: datetime) -> None:
         """
