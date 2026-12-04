@@ -21,6 +21,7 @@ policy:
   power:
     idle_floors:
       - {pattern: B300, watts: 190}
+  work_hours: {timezone: Asia/Jerusalem, start: 9, end: 18, days: [sun, mon, tue, wed, thu]}
 clusters:
   - name: ocp4-prod-gpu-site1
     api_url: https://api.ocp4-prod-gpu-site1.example.internal:6443

@@ -15,7 +15,7 @@ import httpx
 import pytest
 from structlog.testing import capture_logs
 
-from ttv.config import ClusterConnection, Policy
+from ttv.config import ClusterConnection, Policy, WorkHours
 from ttv.models import ThanosSnapshot
 from ttv.sources.http import SourceError, SourceErrorKind
 from ttv.sources.serverscan import UnsafeRequestError
@@ -264,6 +264,46 @@ async def test_power_is_a_share_of_rated_power_per_pod_and_for_gpus_with_no_pod(
     assert ("team-a", "odd") not in snapshot.power_by_pod
     assert ("team-a", "bad") not in snapshot.power_by_pod
     assert snapshot.free_gpu_power_by_node == {"gpu-a": (0.5, pytest.approx(60 / 700))}
+
+
+async def test_work_time_power_is_read_per_stretch_and_weighted_by_its_hours(
+    policy: Policy, tmp_path: Path
+) -> None:
+    """ADR-0013: at 10:00 Israel time, 08:00-10:00 today and 10:00-20:00 yesterday, 2 h and 10 h."""
+    at = datetime(2026, 10, 30, 8, 0, tzinfo=UTC)
+    today = f"max by ({PER_GPU}) (avg_over_time(DCGM_FI_DEV_POWER_USAGE[7200s]))"
+    yesterday = f"max by ({PER_GPU}) (avg_over_time(DCGM_FI_DEV_POWER_USAGE[36000s]))"
+
+    def gpu(i: int) -> dict[str, str]:
+        return {"Hostname": "gpu-a", "UUID": f"GPU-{i}", "modelName": "NVIDIA H100 80GB HBM3",
+                "exported_namespace": "llm", "exported_pod": "chat-0"}  # fmt: skip
+
+    fake = FakeThanos(
+        {today: vector((gpu(0), 560.0)), yesterday: vector((gpu(0), 140.0), (gpu(1), 350.0))}
+    )
+    source = ThanosSource(
+        make_conn(tmp_path),
+        activity_window=policy.allocated_idle.window,
+        timeout_seconds=30.0,
+        power_window=policy.serving.demand_window,
+        rated_watts=policy.power.rated_watts,
+        work_hours=WorkHours(),
+        transport=httpx.MockTransport(fake.handler),
+    )
+    with capture_logs() as events:
+        async with source:
+            snapshot = await source.fetch(at)
+    assert fake.queries() == [*DEFAULT_QUERIES, today, yesterday]
+    closes = [at, datetime(2026, 10, 29, 18, 0, tzinfo=UTC)]  # 20:00 Israel time (UTC+2)
+    assert [r.url.params["time"] for r in fake.requests[-2:]] == [
+        f"{c.timestamp():.3f}" for c in closes
+    ]
+    chat = snapshot.power_by_pod[("llm", "chat-0")]
+    gpu0 = (560 / 700 * 2 + 140 / 700 * 10) / 12  # weighted by hours: 0.3
+    assert chat.work_average == pytest.approx((gpu0 + 350 / 700) / 2)
+    assert (chat.peak, chat.average, chat.gpus) == (None, None, 2)
+    [event] = [e for e in events if e["event"] == "thanos_fetch"]
+    assert event["queries"] == len(DEFAULT_QUERIES) + 2
 
 
 async def test_present_power_per_gpu_carries_model_network_and_rating(

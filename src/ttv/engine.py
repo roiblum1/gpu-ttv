@@ -1321,6 +1321,7 @@ def _workload_rows(decisions: dict[str, Decision]) -> list[WorkloadRow]:
                     busy_window_hours=e.get("busy_window_hours"),
                     gpu_power_peak=e.get("gpu_power_peak"),
                     gpu_power_avg=e.get("gpu_power_avg"),
+                    gpu_power_work_avg=e.get("gpu_power_work_avg"),
                     since=since,
                 )
                 continue

@@ -119,6 +119,15 @@ async def _run(args: argparse.Namespace) -> int:
         log.info("pricing.aliases_refreshed", raw_models=seen)
         cards = await store.refresh_idle_floors(policy.power.idle_floor, now)
         log.info("power.idle_floors_refreshed", card_models=cards)
+        hours = policy.work_hours
+        await store.write_work_hours(hours, now)
+        log.info(
+            "work_hours.written",
+            time_zone=hours.timezone,
+            start_hour=hours.start,
+            end_hour=hours.end,
+            days=hours.iso_days,
+        )
 
     source = ServerScanSource(
         settings.serverscan_url,
@@ -244,6 +253,7 @@ def _cluster_sources(
                 power_window=policy.serving.demand_window,
                 now_window=timedelta(seconds=settings.scan_interval_seconds),
                 rated_watts=policy.power.rated_watts,
+                work_hours=policy.work_hours,
             ),
             pod_metrics=PodMetricsSource(
                 c,

@@ -385,11 +385,14 @@ class PodPower:
         peak (float | None): Highest share any of its GPUs reached over the activity window.
         average (float | None): Mean share of its GPUs over the demand window.
         gpus (int): GPUs with a rating that the shares cover.
+        work_average (float | None): Mean share of its GPUs over the last work day of work
+            time (ADR-0013); shown only, never classified on.
     """
 
     peak: float | None
     average: float | None
     gpus: int
+    work_average: float | None = None
 
 
 @dataclass(frozen=True)

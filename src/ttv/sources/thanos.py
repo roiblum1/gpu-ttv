@@ -21,7 +21,7 @@ from typing import Any
 import httpx
 import structlog
 
-from ttv.config import ClusterConnection
+from ttv.config import ClusterConnection, WorkHours
 from ttv.models import GpuPowerNow, PodPower, ThanosSnapshot
 from ttv.sources.http import (
     SourceError,
@@ -119,6 +119,7 @@ class Queries:
         power_peak (str): Peak power per GPU and pod over the activity window, in watts.
         power_avg (str): Average power per GPU and pod over the power window, in watts.
         power_limit (str): Power-management limit per GPU, in watts (often not exported).
+        per_gpu (str): The labels `power_avg` groups by, for `power_avg_over`.
     """
 
     gpus: str
@@ -128,6 +129,19 @@ class Queries:
     power_peak: str
     power_avg: str
     power_limit: str
+    per_gpu: str
+
+    def power_avg_over(self, window: timedelta) -> str:
+        """
+        Average power per GPU and pod over `window`, for one stretch of work time (ADR-0013).
+
+        Args:
+            window (timedelta): The range; at least one second.
+
+        Returns:
+            str: The PromQL.
+        """
+        return f"max by ({self.per_gpu}) (avg_over_time({POWER_METRIC}[{format_window(window)}]))"
 
     def all(self) -> list[str]:
         """
@@ -208,6 +222,7 @@ def build_queries(
         power_peak=f"max by ({per_gpu}) (max_over_time({POWER_METRIC}[{activity}]))",
         power_avg=f"max by ({per_gpu}) (avg_over_time({POWER_METRIC}[{average}]))",
         power_limit=f"max by ({node}, {uuid}) ({POWER_LIMIT_METRIC})",
+        per_gpu=per_gpu,
     )
 
 
@@ -311,6 +326,43 @@ def _keyed(
     return out
 
 
+def _shares(
+    samples: Sequence[Sample],
+    limits: Mapping[tuple[str, str], float],
+    conn: ClusterConnection,
+    rated: Callable[[str], float | None],
+    tally: _Tally,
+) -> dict[tuple[str, str, str, str], float]:
+    """
+    Share of rated power per (node, uuid, namespace, pod); unrated GPUs are left out.
+
+    Args:
+        samples (Sequence[Sample]): Watts per GPU and pod.
+        limits (Mapping[tuple[str, str], float]): `(node, uuid)` → power limit in watts.
+        conn (ClusterConnection): The DCGM label names.
+        rated (Callable[[str], float | None]): Rated watts by model name.
+        tally (_Tally): Counts what was skipped or rejected.
+
+    Returns:
+        dict[tuple[str, str, str, str], float]: The shares.
+    """
+    node_l, uuid_l = conn.dcgm_node_label, conn.dcgm_uuid_label
+    out: dict[tuple[str, str, str, str], float] = {}
+    for s in samples:
+        node, uuid = s.labels.get(node_l, ""), s.labels.get(uuid_l, "")
+        if not node or not uuid:
+            tally.skipped_series += 1
+            continue
+        if not 0 <= s.value <= MAX_WATTS:
+            tally.rejected_samples += 1
+            continue
+        watts = limits.get((node, uuid)) or rated(s.labels.get(conn.dcgm_model_label, ""))
+        if watts:
+            key = (node, uuid, s.labels.get(conn.dcgm_namespace_label, ""))
+            out[(*key, s.labels.get(conn.dcgm_pod_label, ""))] = s.value / watts
+    return out
+
+
 def gpu_power(
     peak: Sequence[Sample],
     average: Sequence[Sample],
@@ -318,6 +370,7 @@ def gpu_power(
     conn: ClusterConnection,
     rated: Callable[[str], float | None],
     tally: _Tally,
+    work: Sequence[tuple[Sequence[Sample], float]] = (),
 ) -> tuple[dict[tuple[str, str], PodPower], dict[str, tuple[float, ...]]]:
     """
     Turn per-GPU power into shares of rated power, per pod and for GPUs with no pod.
@@ -329,57 +382,41 @@ def gpu_power(
         conn (ClusterConnection): The DCGM label names.
         rated (Callable[[str], float | None]): Rated watts by model name.
         tally (_Tally): Counts what was skipped or rejected.
+        work (Sequence[tuple[Sequence[Sample], float]]): Average watts per GPU and pod over
+            each stretch of work time, with the stretch's length in seconds as its weight.
 
     Returns:
         tuple[dict[tuple[str, str], PodPower], dict[str, tuple[float, ...]]]: Power per
         `(namespace, pod)`, and per node the peak shares of GPUs whose series has no pod.
     """
-    node_l, uuid_l = conn.dcgm_node_label, conn.dcgm_uuid_label
-    ns_l, pod_l = conn.dcgm_namespace_label, conn.dcgm_pod_label
-
-    def shares(samples: Sequence[Sample]) -> dict[tuple[str, str, str, str], float]:
-        """
-        Share of rated power per (node, uuid, namespace, pod); unrated GPUs are left out.
-
-        Args:
-            samples (Sequence[Sample]): Watts per GPU and pod.
-
-        Returns:
-            dict[tuple[str, str, str, str], float]: The shares.
-        """
-        out: dict[tuple[str, str, str, str], float] = {}
-        for s in samples:
-            node, uuid = s.labels.get(node_l, ""), s.labels.get(uuid_l, "")
-            if not node or not uuid:
-                tally.skipped_series += 1
-                continue
-            if not 0 <= s.value <= MAX_WATTS:
-                tally.rejected_samples += 1
-                continue
-            watts = limits.get((node, uuid)) or rated(s.labels.get(conn.dcgm_model_label, ""))
-            if watts:
-                key = (node, uuid, s.labels.get(ns_l, ""), s.labels.get(pod_l, ""))
-                out[key] = s.value / watts
-        return out
-
-    peaks, averages = shares(peak), shares(average)
-    by_pod: dict[tuple[str, str], tuple[list[float], list[float]]] = {}
+    peaks = _shares(peak, limits, conn, rated, tally)
+    averages = _shares(average, limits, conn, rated, tally)
+    worked: dict[tuple[str, str, str, str], tuple[float, float]] = {}
+    for samples, weight in work:
+        for key, share in _shares(samples, limits, conn, rated, tally).items():
+            total, weights = worked.get(key, (0.0, 0.0))
+            worked[key] = (total + share * weight, weights + weight)
+    by_pod: dict[tuple[str, str], tuple[list[float], list[float], list[float]]] = {}
     free: dict[str, list[float]] = {}
     for (node, _uuid, ns, pod), share in peaks.items():
         if pod:
-            by_pod.setdefault((ns, pod), ([], []))[0].append(share)
+            by_pod.setdefault((ns, pod), ([], [], []))[0].append(share)
         else:
             free.setdefault(node, []).append(share)
     for (_node, _uuid, ns, pod), share in averages.items():
         if pod:
-            by_pod.setdefault((ns, pod), ([], []))[1].append(share)
+            by_pod.setdefault((ns, pod), ([], [], []))[1].append(share)
+    for (_node, _uuid, ns, pod), (total, weights) in worked.items():
+        if pod and weights > 0:
+            by_pod.setdefault((ns, pod), ([], [], []))[2].append(total / weights)
     power = {
         key: PodPower(
             peak=max(p) if p else None,
             average=sum(a) / len(a) if a else None,
-            gpus=max(len(p), len(a)),
+            gpus=max(len(p), len(a), len(w)),
+            work_average=sum(w) / len(w) if w else None,
         )
-        for key, (p, a) in by_pod.items()
+        for key, (p, a, w) in by_pod.items()
     }
     return power, {node: tuple(sorted(v, reverse=True)) for node, v in free.items()}
 
@@ -466,6 +503,7 @@ class ThanosSource:
         power_window: timedelta | None = None,
         now_window: timedelta = DEFAULT_NOW_WINDOW,
         rated_watts: Callable[[str], float | None] = lambda _model: None,
+        work_hours: WorkHours | None = None,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         """
@@ -479,6 +517,8 @@ class ThanosSource:
             now_window (timedelta): Window of each GPU's present power (the scan interval).
             rated_watts (Callable[[str], float | None]): Rated watts by GPU model name, used
                 when DCGM exports no power limit (`PowerPolicy.rated_watts`).
+            work_hours (WorkHours | None): Work time; each fetch also reads every pod's average
+                power over the last work day of it (ADR-0013). None skips that.
             transport (httpx.AsyncBaseTransport | None): Test transport; None for the network.
 
         Raises:
@@ -493,6 +533,7 @@ class ThanosSource:
             raise ValueError(f"{conn.name}: thanos_url must be an absolute https URL")
         self.queries = build_queries(conn, activity_window, power_window, now_window)
         self._rated = rated_watts
+        self._work_hours = work_hours
         self._timeout = timeout_seconds
         self._lock = asyncio.Lock()
         insecure = conn.thanos_insecure_skip_tls_verify
@@ -575,7 +616,7 @@ class ThanosSource:
             started = time.monotonic()
             try:
                 async with asyncio.timeout(self._timeout):
-                    snapshot, tally = await self._read(now, headers)
+                    snapshot, tally, sent = await self._read(now, headers)
             except TimeoutError as exc:
                 raise SourceError(
                     self.source,
@@ -585,7 +626,7 @@ class ThanosSource:
         log.info(
             "thanos_fetch",
             cluster=self._conn.name,
-            queries=len(self.queries.all()),
+            queries=sent,
             nodes_with_dcgm=len(snapshot.gpu_uuids_by_node),
             gpus=sum(len(uuids) for uuids in snapshot.gpu_uuids_by_node.values()),
             nodes_with_xid=len(snapshot.last_xid_by_node),
@@ -599,33 +640,35 @@ class ThanosSource:
 
     async def _read(
         self, now: datetime, headers: Mapping[str, str]
-    ) -> tuple[ThanosSnapshot, _Tally]:
+    ) -> tuple[ThanosSnapshot, _Tally, int]:
         """
-        Send the queries in order and assemble the snapshot.
+        Send the queries in order, then one per stretch of work time, and assemble the snapshot.
 
         Args:
             now (datetime): Evaluation time in UTC.
             headers (Mapping[str, str]): The bearer header.
 
         Returns:
-            tuple[ThanosSnapshot, _Tally]: The snapshot, and what was skipped or rejected.
+            tuple[ThanosSnapshot, _Tally, int]: The snapshot, what was skipped or rejected, and
+                the number of queries sent.
 
         Raises:
             SourceError: Any query failed.
         """
         conn, q, tally = self._conn, self.queries, _Tally()
 
-        async def run(promql: str) -> list[Sample]:
+        async def run(promql: str, at: datetime = now) -> list[Sample]:
             """
             Run one query and tally its dropped samples.
 
             Args:
                 promql (str): The query.
+                at (datetime): Evaluation time.
 
             Returns:
                 list[Sample]: Finite samples.
             """
-            samples, dropped = await self._query_vector(promql, now, headers)
+            samples, dropped = await self._query_vector(promql, at, headers)
             tally.rejected_samples += dropped
             return samples
 
@@ -643,7 +686,13 @@ class ThanosSource:
         activity, activity_metric = merge_activity(prof, util)
         power_peak, power_avg = await run(q.power_peak), await run(q.power_avg)
         limits = _keyed(await run(q.power_limit), dcgm_gpu, tally, low=1.0, high=MAX_WATTS)
-        power, free_power = gpu_power(power_peak, power_avg, limits, conn, self._rated, tally)
+        stretches = self._work_hours.last_day(now) if self._work_hours else ()
+        work = [
+            (await run(q.power_avg_over(closes - opens), closes), (closes - opens).total_seconds())
+            for opens, closes in stretches
+            if closes - opens >= timedelta(seconds=1)
+        ]
+        power, free_power = gpu_power(power_peak, power_avg, limits, conn, self._rated, tally, work)
         now_power = power_now(gpu_series, limits, conn, self._rated, tally)
         if tally.skipped_series or tally.rejected_samples:
             log.debug("thanos.series_dropped", source=self.source, **dataclasses.asdict(tally))
@@ -658,7 +707,7 @@ class ThanosSource:
             free_gpu_power_by_node=free_power,
             gpu_power_now=now_power,
         )
-        return snapshot, tally
+        return snapshot, tally, len(q.all()) + len(work)
 
     async def _query_vector(
         self, promql: str, now: datetime, headers: Mapping[str, str]

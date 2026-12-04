@@ -282,7 +282,9 @@ panels:
     with a plain-words status, its GPU models (gpu_models, named as on Home); wasted rows first. Waste
     per day on wasted rows only: Σ gpus × AWS rate of the workload''s open ledger intervals (same cluster,
     holder and reason) × 24. Network: ttv_network of the workload''s cluster; ''Unknown'' when it is not
-    known (ADR-0010).'
+    known (ADR-0010). GPU power (work hours): gpu_power_work_avg, the engine''s mean share of rated power
+    over the last full work day of the policy''s work_hours (ADR-0013); ''Barely used'' still uses the
+    24 h average.'
   unit: GPUs
   numerator: null
   denominator: null

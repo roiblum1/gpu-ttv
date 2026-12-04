@@ -65,6 +65,8 @@ class ClusterView:
             whose DCGM series has no pod, by cleaned node label.
         power_avg_by_holder (Mapping[str, float]): Mean power share over the demand window of
             each workload's GPUs that report power, by `holder_ref`.
+        power_work_avg_by_holder (Mapping[str, float]): The same over the last work day of
+            work time (ADR-0013).
     """
 
     name: str
@@ -80,6 +82,7 @@ class ClusterView:
     demand: Mapping[str, Demand] = field(default_factory=dict)
     free_power_by_clean: Mapping[str, tuple[float, ...]] = field(default_factory=dict)
     power_avg_by_holder: Mapping[str, float] = field(default_factory=dict)
+    power_work_avg_by_holder: Mapping[str, float] = field(default_factory=dict)
 
     def gpu_uuids(self, node: ClusterNode) -> frozenset[str]:
         """
@@ -138,10 +141,13 @@ def build_cluster_view(
         free[clean_hostname(label) or label].extend(shares)
     power = thanos.power_by_pod if thanos else {}
     weighted: dict[str, list[tuple[float, int]]] = defaultdict(list)
+    worked: dict[str, list[tuple[float, int]]] = defaultdict(list)
     for pod in kube.pods if kube else ():
         reading = power.get((pod.namespace, pod.name))
         if reading is not None and reading.average is not None and reading.gpus:
             weighted[holder_ref(pod)].append((reading.average, reading.gpus))
+        if reading is not None and reading.work_average is not None and reading.gpus:
+            worked[holder_ref(pod)].append((reading.work_average, reading.gpus))
 
     return ClusterView(
         name=name,
@@ -156,8 +162,22 @@ def build_cluster_view(
         gpus_by_holder=dict(held),
         demand=dict(demand or {}),
         free_power_by_clean={k: tuple(sorted(v, reverse=True)) for k, v in free.items()},
-        power_avg_by_holder={
-            ref: sum(a * n for a, n in parts) / sum(n for _, n in parts)
-            for ref, parts in weighted.items()
-        },
+        power_avg_by_holder=_by_gpus(weighted),
+        power_work_avg_by_holder=_by_gpus(worked),
     )
+
+
+def _by_gpus(parts_by_holder: Mapping[str, list[tuple[float, int]]]) -> dict[str, float]:
+    """
+    Each workload's mean power share, its pods weighted by their GPUs.
+
+    Args:
+        parts_by_holder (Mapping[str, list[tuple[float, int]]]): `(share, gpus)` per pod.
+
+    Returns:
+        dict[str, float]: Share by `holder_ref`.
+    """
+    return {
+        ref: sum(a * n for a, n in parts) / sum(n for _, n in parts)
+        for ref, parts in parts_by_holder.items()
+    }

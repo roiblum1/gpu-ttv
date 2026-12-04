@@ -568,6 +568,15 @@ def test_served_model_with_requests_but_idle_gpus_is_barely_used(
         assert (bucket.evidence["basis"], bucket.evidence["threshold"]) == ("power", 0.25)
 
 
+def test_work_time_power_is_shown_but_never_decides(policy: Policy) -> None:
+    """ADR-0013: busy in work time (60%) but idle over 24 h (15%) is still Barely used."""
+    decode = pod("qwen-kserve-84fd6f5c76-abcde", 4, *llmisvc("qwen"))
+    reading = PodPower(peak=0.9, average=0.15, gpus=4, work_average=0.6)
+    v = view(decode, requests={QWEN: demand(480.0)}, power={("team-a", decode.name): reading})
+    bucket = only(decide(policy, v), Reason.LOW_USE)
+    assert (bucket.evidence["gpu_power_avg"], bucket.evidence["gpu_power_work_avg"]) == (0.15, 0.6)
+
+
 def test_empty_gpus_drawing_power_are_used_by_something_unseen(policy: Policy) -> None:
     decision = decide(policy, view(free_power=(0.6, 0.5, 0.05)))
     assert summary(decision) == {

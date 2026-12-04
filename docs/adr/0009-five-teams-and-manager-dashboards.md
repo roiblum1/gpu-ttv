@@ -1,6 +1,6 @@
 # ADR-0009: Five teams, requests read from each vLLM pod, and manager dashboards
 
-- **Status:** accepted 2026-11-25 by the user, who owns AGENT.md. Amends ADR-0002 (rows 6a, 16-22), ADR-0006 (dashboards and alerts) and ADR-0008 (maintenance). AGENT.md (revision 5) records the decision in §0.
+- **Status:** accepted 2026-11-25 by the user, who owns AGENT.md. Amends ADR-0002 (rows 6a, 16-22), ADR-0006 (dashboards and alerts) and ADR-0008 (maintenance). AGENT.md (revision 5) records the decision in §0. Amended 2026-12-04 by [ADR-0013](0013-work-hours.md): the Apply page shows GPU power over work hours; the waste rule keeps the 24 h average.
 - **Context:** feedback the user got on the first deployment: the dashboards were too complicated for the senior managers they go to, and request counts depended on a ServiceMonitor per model that the user can't promise.
 - **Code:** `src/ttv/gpu_rows.py` (rows 16-22), `src/ttv/classify.py` (row 6a), `src/ttv/demand.py` (requests from counter readings), `src/ttv/sources/pod_metrics.py` (the pod-proxy read), `src/ttv/engine.py` (`_serving_demand`, `_workload_rows`), `migrations/0007_pod_requests_and_workloads_now.sql`, `grafana/dashboards/`, `deploy/gpu-cluster-rbac/` (`pods/proxy`). Tests: `tests/test_classify_cluster.py`, `tests/test_demand.py`, `tests/test_pod_metrics_source.py`, `tests/test_engine_clusters_pg.py`.
 

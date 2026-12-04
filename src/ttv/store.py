@@ -12,7 +12,7 @@ import psycopg
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from ttv.config import Policy
+from ttv.config import Policy, WorkHours
 from ttv.identity import IdentityConflict
 from ttv.ledger import BucketKey, LastStage, LedgerPlan, OpenInterval
 from ttv.models import CounterSample, SourceStatus
@@ -149,13 +149,22 @@ ON CONFLICT (gpu_model) DO UPDATE SET
 WHERE (gpu_idle_floors.idle_watts, gpu_idle_floors.estimated)
       IS DISTINCT FROM (EXCLUDED.idle_watts, EXCLUDED.estimated)
 """
+_UPSERT_WORK_HOURS = """
+INSERT INTO work_hours (id, time_zone, start_hour, end_hour, days, updated_at)
+VALUES (true, %s, %s, %s, %s, %s)
+ON CONFLICT (id) DO UPDATE SET
+    time_zone = EXCLUDED.time_zone, start_hour = EXCLUDED.start_hour,
+    end_hour = EXCLUDED.end_hour, days = EXCLUDED.days, updated_at = EXCLUDED.updated_at
+WHERE (work_hours.time_zone, work_hours.start_hour, work_hours.end_hour, work_hours.days)
+      IS DISTINCT FROM (EXCLUDED.time_zone, EXCLUDED.start_hour, EXCLUDED.end_hour, EXCLUDED.days)
+"""
 _INSERT_WORKLOAD = """
 INSERT INTO workloads_now (cluster, holder_ref, reason_code, category, kind, runai, stage,
     stage_owner, gpus, gpu_models, requests_window, window_hours, window_complete, requests_recent,
     recent_hours, recent_complete, requests_per_gpu_hour, gpu_busy_peak, busy_window_hours,
-    gpu_power_peak, gpu_power_avg, since, updated_at, scan_id)
+    gpu_power_peak, gpu_power_avg, gpu_power_work_avg, since, updated_at, scan_id)
 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-    %s, %s)
+    %s, %s, %s)
 """
 
 
@@ -187,6 +196,8 @@ class WorkloadRow:
         busy_window_hours (float | None): ML: that window, hours.
         gpu_power_peak (float | None): ML: highest power, as a share of rated, over that window.
         gpu_power_avg (float | None): Serving: mean power share over the demand window.
+        gpu_power_work_avg (float | None): Serving: the same over the last work day of work
+            time (ADR-0013).
         since (datetime | None): Oldest pod start.
     """
 
@@ -211,6 +222,7 @@ class WorkloadRow:
     busy_window_hours: float | None = None
     gpu_power_peak: float | None = None
     gpu_power_avg: float | None = None
+    gpu_power_work_avg: float | None = None
     since: datetime | None = None
 
 
@@ -766,6 +778,20 @@ class PostgresStore:
             await self._upsert_floors(floors, now)
         return len(floors)
 
+    async def write_work_hours(self, hours: WorkHours, now: datetime) -> None:
+        """
+        Record this install's work time for the pages (startup; ADR-0013).
+
+        Args:
+            hours (WorkHours): `policy.work_hours`.
+            now (datetime): Time of a change; unchanged hours keep their `updated_at`.
+        """
+        async with self.conn.transaction():
+            await self.conn.execute(
+                _UPSERT_WORK_HOURS,
+                (hours.timezone, hours.start, hours.end, hours.iso_days, now),
+            )
+
     async def _upsert_aliases(self, aliases: Mapping[str, str | None], now: datetime) -> None:
         """
         Record raw GPU model → canonical name under the current catalogue version.
@@ -938,6 +964,7 @@ def _workload_params(w: WorkloadRow, now: datetime, scan_id: int) -> tuple[Any, 
         w.busy_window_hours,
         w.gpu_power_peak,
         w.gpu_power_avg,
+        w.gpu_power_work_avg,
         w.since,
         now,
         scan_id,

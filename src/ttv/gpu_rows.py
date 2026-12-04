@@ -441,6 +441,7 @@ def _serving(
     demand = view.demand.get(ref)
     held = view.gpus_by_holder.get(ref, 0)
     power_avg = view.power_avg_by_holder.get(ref)
+    power_work_avg = view.power_work_avg_by_holder.get(ref)
     window_hours = rules.demand_window.total_seconds() / 3600
     evidence: dict[str, Any] = {
         "kind": "serving",
@@ -450,6 +451,7 @@ def _serving(
         "window_hours": window_hours,
         "recent_hours": rules.recent_window.total_seconds() / 3600,
         "gpu_power_avg": power_avg,
+        "gpu_power_work_avg": power_work_avg,
     }
     if demand is not None:
         hours = demand.covered_hours if demand.covered_hours > 0 else None

@@ -13,10 +13,11 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any, LiteralString, cast
+from zoneinfo import ZoneInfo
 
 import psycopg
 import pytest
@@ -368,7 +369,7 @@ def _seed_power(conn: Conn, now: datetime) -> None:
     50%), 7.0 kW; C1 missed the scan 30 h ago. network2: C2's 8 B200 at 400 W (40%), 3.2 kW, and
     C3's 8 H100 at 500 W (71%), 4.0 kW, silent for the last 2 h. LAB: 2 GPUs with no model label
     at 100 W and no known rating, in no known network. Idle floors: B200 185 W, H100 80 W, none for
-    the unlabelled GPUs.
+    the unlabelled GPUs. Work time is all day, so every reading counts (one test narrows it).
 
     Args:
         conn (Conn): Connection.
@@ -396,6 +397,11 @@ def _seed_power(conn: Conn, now: datetime) -> None:
             "INSERT INTO gpu_idle_floors (gpu_model, idle_watts, estimated, updated_at)"
             " VALUES (%s, %s, false, %s)",
             [(B200_DCGM, 185.0, now), (H100_DCGM, 80.0, now), ("(unknown)", None, now)],
+        )
+        cur.execute(
+            "INSERT INTO work_hours (time_zone, start_hour, end_hour, days, updated_at)"
+            " VALUES ('UTC', 0, 24, ARRAY[1, 2, 3, 4, 5, 6, 7], %s)",
+            (now,),
         )
 
 
@@ -554,12 +560,17 @@ def _seed_workloads(conn: Conn, now: datetime) -> None:
         **busy,
     )
     w(C1, "misc/Pod/orphan", "HOLDER_UNRESOLVED", "UNKNOWN", "unresolved", 1)
-    # GPU power as a share of rated power: 24 h average for served models, 6 h peak for jobs.
+    # GPU power as a share of rated power: 24 h and work-time averages for served models (the
+    # page shows work time), 6 h peak for jobs.
     for holder, column, share in (
         ("llm/LLMInferenceService/chat", "gpu_power_avg", 0.62),
         ("llm/InferenceService/summarise", "gpu_power_avg", 0.48),
         ("llm/LLMInferenceService/translate", "gpu_power_avg", 0.10),
         ("llm/Deployment/legal", "gpu_power_avg", 0.18),  # requests or not, the GPUs sit idle
+        ("llm/LLMInferenceService/chat", "gpu_power_work_avg", 0.71),
+        ("llm/InferenceService/summarise", "gpu_power_work_avg", 0.55),
+        ("llm/LLMInferenceService/translate", "gpu_power_work_avg", 0.12),
+        ("llm/Deployment/legal", "gpu_power_work_avg", 0.31),  # busy by day, idle at night
         ("research/PyTorchJob/pretrain", "gpu_power_peak", 0.85),
         ("research/Notebook/notebook-ana", "gpu_power_peak", 0.08),
         ("batch/Deployment/batch-infer", "gpu_power_peak", 0.55),
@@ -1273,13 +1284,16 @@ def test_gpus_drawing_power_with_no_pod_are_no_data_not_waste(db: tuple[Conn, Se
 
 
 def test_power_columns(db: tuple[Conn, Seed]) -> None:
-    """Share of rated power: 24 h average per served model, 6 h peak per job; blank when unread."""
-    apply_ = {r["Model"]: (r["GPU power (24 h average)"], r["Status"])
+    """Share of rated power: work-time average per model, 6 h peak per job; blank when unread.
+
+    legal is Barely used on its 24 h average (18%) while it shows 31% in work time (ADR-0013).
+    """
+    apply_ = {r["Model"]: (r["GPU power (work hours)"], r["Status"])
               for r in _panel(db, "ttv-apply", 5)}  # fmt: skip
     assert apply_ == {
-        "vision": (None, "Not starting"), "legal": ("18%", "Barely used"),
-        "translate": ("10%", "No requests"), "search": (None, "No data"),
-        "chat": ("62%", "Busy"), "summarise": ("48%", "Quiet this hour"),
+        "vision": (None, "Not starting"), "legal": ("31%", "Barely used"),
+        "translate": ("12%", "No requests"), "search": (None, "No data"),
+        "chat": ("71%", "Busy"), "summarise": ("55%", "Quiet this hour"),
     }  # fmt: skip
     jobs = {r["Job"]: (r["GPU power (peak, 6 h)"], r["Status"]) for r in _panel(db, "ttv-ml", 5)}
     assert jobs == {
@@ -1383,8 +1397,8 @@ def test_share_from_idle_to_rated_power_by_card(db: tuple[Conn, Seed]) -> None:
     ]  # fmt: skip
 
 
-POWER_COLS = ("Network", "Card", "GPUs reporting now", "Average watts per GPU (period)",
-              "Idle floor", "Share above idle (period)", "Power now")  # fmt: skip
+POWER_COLS = ("Network", "Card", "GPUs reporting now", "Average watts per GPU (work hours)",
+              "Idle floor", "Share above idle (work hours)", "Power now")  # fmt: skip
 
 
 def test_cards_by_network_table(db: tuple[Conn, Seed]) -> None:
@@ -1436,8 +1450,71 @@ def test_the_idle_floor_as_the_table_shows_it(
             (before["idle_watts"], before["estimated"], H100_DCGM),
         )
     [h100] = [r for r in table if r["Card"] == H100_CARD]
-    assert (h100["Idle floor"], h100["Share above idle (period)"]) == (shown, share)
+    assert (h100["Idle floor"], h100["Share above idle (work hours)"]) == (shown, share)
     [h100_bar] = [r["Share above idle"] for r in bars if r["Card"] == H100_CARD]
     assert h100_bar == (None if bar is None else pytest.approx(bar))
     network1 = _panel(db, "ttv-power", 6, scope={"net2": NONE})
     assert [(r["Network"], r["Card"]) for r in network1] == [(N1, "B200"), (N1, H100_CARD)]
+
+
+ISRAEL = ZoneInfo("Asia/Jerusalem")
+
+
+@pytest.mark.parametrize(
+    ("days", "watts"),
+    [([1, 2, 3, 4, 5, 6, 7], 30.0), ([], None)],
+    ids=["every-day", "not-a-work-day"],
+)
+def test_the_by_card_views_count_only_work_time(
+    db: tuple[Conn, Seed], days: list[int], watts: float | None
+) -> None:
+    """One L4 on C1 drew 70 W at 07:30 and 30 W at 12:00 yesterday, Israel time (ADR-0013).
+
+    With work time 08:00-20:00 Israel time only the 30 W counts; on a day that is not a work day
+    neither does, and the card has no row. The constant fixture cards keep their numbers.
+    """
+    conn, seed = db
+    day = (seed.now.astimezone(ISRAEL) - timedelta(days=1)).date()
+    other = [d for d in range(1, 8) if d != day.isoweekday()]
+    work_days = days or other
+    readings = [(datetime.combine(day, time(h, m), tzinfo=ISRAEL), w)
+                for h, m, w in ((7, 30, 70.0), (12, 0, 30.0))]  # fmt: skip
+    with conn.cursor() as cur:
+        cur.executemany(
+            "INSERT INTO gpu_power_samples (observed_at, cluster, gpu_model, gpus, watts,"
+            " rated_gpus, rated_draw, rated_watts) VALUES (%s, %s, 'NVIDIA L4', 1, %s, 1, %s, 72)",
+            [(at, C1, w, w) for at, w in readings],
+        )
+    conn.execute(
+        "UPDATE work_hours SET time_zone = 'Asia/Jerusalem', start_hour = 8, end_hour = 20,"
+        " days = %s",
+        (work_days,),
+    )
+    try:
+        bars = _panel(db, "ttv-power", 4, scope={"net2": NONE})
+        table = _panel(db, "ttv-power", 6, scope={"net2": NONE})
+    finally:
+        conn.execute("UPDATE work_hours SET time_zone = 'UTC', start_hour = 0, end_hour = 24,"
+                     " days = ARRAY[1, 2, 3, 4, 5, 6, 7]")  # fmt: skip
+        conn.execute("DELETE FROM gpu_power_samples WHERE gpu_model = 'NVIDIA L4'")
+    by_card = {r["Card"]: r["Watts per GPU"] for r in bars}
+    assert by_card.get("L4") == (None if watts is None else pytest.approx(watts))
+    assert by_card["B200"] == pytest.approx(700) and by_card[H100_CARD] == pytest.approx(350)
+    l4 = [r["Average watts per GPU (work hours)"] for r in table if r["Card"] == "L4"]
+    assert l4 == ([] if watts is None else [pytest.approx(watts)])
+
+
+def test_no_work_hours_written_counts_no_reading(db: tuple[Conn, Seed]) -> None:
+    """Before the engine has written work hours, nothing is work time: no bars, never a 0."""
+    conn, _ = db
+    (saved,) = conn.execute("SELECT * FROM work_hours").fetchall()
+    conn.execute("DELETE FROM work_hours")
+    try:
+        assert _panel(db, "ttv-power", 4) == []
+        assert conn.execute("SELECT ttv_work_time(now()) AS w").fetchone() == {"w": False}
+    finally:
+        conn.execute(
+            "INSERT INTO work_hours (time_zone, start_hour, end_hour, days, updated_at)"
+            " VALUES (%(time_zone)s, %(start_hour)s, %(end_hour)s, %(days)s, %(updated_at)s)",
+            saved,
+        )

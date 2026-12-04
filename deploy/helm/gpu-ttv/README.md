@@ -106,6 +106,13 @@ grafana:
 - **What the chart checks.** Exactly two names, different from each other. Each name starts with a letter or digit and holds only letters, digits, `_`, `.` and `-`, at most 63 characters, because it is written into the dashboards' SQL and JSON.
 - **How.** The dashboard files carry the placeholders `@@TTV_NETWORK_1@@` and `@@TTV_NETWORK_2@@` in the two dropdowns and in the power charts' colours (first network blue, second orange) only; `templates/grafana.yaml` replaces them. Mounting `grafana/dashboards/` without the chart needs the same replacement (`grafana/README.md`, "Install").
 
+## Upgrading from 0.6.x
+
+0.7.0 shows GPU power in work hours on the Apply page and on the power page's by-card views (ADR-0013).
+- **Upgrade both networks together.** Network2 now sends one more number per model, so the metrics between the networks are format 2. A 0.7.0 network1 does not read a 0.6.x network2 (its servers turn "No data" after the grace scans), and a 0.6.x network1 does not read a 0.7.0 network2.
+- Take the Postgres backup first, on both. At start the engine applies `migrations/0011_work_hours.sql`, which adds the `gpu_power_work_avg` column to `workloads_now`, the `work_hours` table and the `ttv_work_time` function. It grants `SELECT` on `work_hours` to every role that could already read `gpu_power_samples` (the Grafana user); check it if your reader gets its rights another way.
+- Work time is 08:00-20:00 Israel time, every day, unless you set `policy.work_hours` in your values (`values.yaml` shows an example; bump `policy_version`). Set the same hours on both networks. The waste rules don't change: "Barely used" still uses the 24 h average.
+
 ## Upgrading from 0.5.x
 
 0.6.0 measures the power page's "how hard the cards work" from each card's idle floor (ADR-0010).

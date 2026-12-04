@@ -118,32 +118,46 @@ panels:
   fixture: tests/test_dashboards_sql.py
   expected: network1 flat at 7.0 kW despite C1's missed scan; network2 7.2 then 3.2 kW once C3 stops.
 - id: 4
-  title: Average power per GPU, by card
+  title: Average power per GPU in work hours, by card
   question: E08
   status: built
   audience: Senior managers
   decision: Which network works its GPUs of the same card harder, to decide who really needs more GPUs.
   definition: 'Per card (DCGM modelName without ''NVIDIA '', ''(unknown)'' as ''Unknown model'') and network:
-    Σ watts / Σ gpus over the readings in the range. Every card and network pair is a row (NULL when the
-    network has no such card); groupingToMatrix turns networks into bars.'
+    Σ watts / Σ gpus over the readings in the range taken in work time (ttv_work_time: the hours in
+    work_hours, written at start from the policy''s work_hours, by default 08:00-20:00 Asia/Jerusalem
+    every day). Every card and network pair is a row (NULL when the network has no such card);
+    groupingToMatrix turns networks into bars.'
   unit: W per GPU
   numerator: null
   denominator: null
   population: GPUs DCGM reports in the target clusters, by the engine's writing scans (gpu_power_samples).
-  window: selected range
+  window: selected range, work time only
   filters: *id001
   exclusions: null
   query: grafana/dashboards/ttv-power.json#4
-  lineage: *id002
+  lineage:
+  - gpu_power_samples.observed_at
+  - gpu_power_samples.cluster
+  - gpu_power_samples.gpu_model
+  - gpu_power_samples.gpus
+  - gpu_power_samples.watts
+  - cluster_networks.network
+  - work_hours.time_zone
+  - work_hours.start_hour
+  - work_hours.end_hour
+  - work_hours.days
   freshness: Every writing scan (every 5 min, TTV_SCAN_INTERVAL_SECONDS).
   baseline: null
   direction: neutral
   thresholds: null
   uncertainty: Includes GPUs with nothing running, so it is how hard the whole fleet of that card works.
-  missing_data: No bar for a card a network does not have; no rows ('No data') before the first reading.
+  missing_data: No bar for a card a network does not have; no rows ('No data') before the first reading or
+    when the range holds no work time.
   value_kind: observed
   gate: core
-  privileges: SELECT on gpu_power_samples, cluster_networks, asset_networks, site_networks, assets
+  privileges: SELECT on gpu_power_samples, work_hours, cluster_networks, asset_networks, site_networks,
+    assets
   cardinality: cards × networks
   drilldown: null
   action: Move GPUs of a card towards the network that works them harder.
@@ -151,20 +165,21 @@ panels:
   expected: 'B200: network1 700 W, network2 400 W; H100 80GB HBM3: 350 W, 500 W; Unknown model: 100 W
     (Network unknown).'
 - id: 5
-  title: How hard the cards work, from idle to rated power, by card
+  title: How hard the cards work in work hours, by card
   question: E08
   status: built
   audience: Senior managers
   decision: How busy each network's cards are, compared on the same scale.
-  definition: 'Per card and network over the readings in the range: 100 × Σ (rated_draw − rated_gpus ×
-    idle_watts) / Σ (rated_watts − rated_gpus × idle_watts), at least 0, where idle_watts is the card''s
-    idle floor (gpu_idle_floors, from the policy''s power.idle_floors); NULL when no GPU of the pair has a
-    known rated power, the card has no idle floor, or the floor is not below the rating.'
+  definition: 'Per card and network over the readings in the range taken in work time (ttv_work_time,
+    as #4): 100 × Σ (rated_draw − rated_gpus × idle_watts) / Σ (rated_watts − rated_gpus × idle_watts),
+    at least 0, where idle_watts is the card''s idle floor (gpu_idle_floors, from the policy''s
+    power.idle_floors); NULL when no GPU of the pair has a known rated power, the card has no idle floor,
+    or the floor is not below the rating.'
   unit: percent
   numerator: null
   denominator: null
   population: GPUs DCGM reports in the target clusters, by the engine's writing scans (gpu_power_samples).
-  window: selected range
+  window: selected range, work time only
   filters: *id001
   exclusions: null
   query: grafana/dashboards/ttv-power.json#5
@@ -179,6 +194,10 @@ panels:
   - gpu_power_samples.rated_draw
   - gpu_power_samples.rated_watts
   - gpu_idle_floors.idle_watts
+  - work_hours.time_zone
+  - work_hours.start_hour
+  - work_hours.end_hour
+  - work_hours.days
   freshness: Every writing scan (every 5 min, TTV_SCAN_INTERVAL_SECONDS).
   baseline: null
   direction: neutral
@@ -188,10 +207,10 @@ panels:
     B200; estimates for the rest until replaced), not a reading; a floor changed in the policy applies to
     the whole history at the next start.
   missing_data: No bar when nothing is rated or the card has no idle floor (the table says 'No rating' or
-    'No idle floor'), never 0%.
+    'No idle floor'), never 0%; no bars when the range holds no work time.
   value_kind: observed
   gate: core
-  privileges: SELECT on gpu_power_samples, gpu_idle_floors, cluster_networks, asset_networks, site_networks,
+  privileges: SELECT on gpu_power_samples, gpu_idle_floors, work_hours, cluster_networks, asset_networks, site_networks,
     assets
   cardinality: cards × networks
   drilldown: null
@@ -208,12 +227,12 @@ panels:
   definition: 'One row per network and card seen in the range or reporting now: GPUs reporting now and
     power now (fresh latest readings, as #1), average watts per GPU (#4), the card''s idle floor
     (gpu_idle_floors, ''(estimate)'' when estimated) and the share from idle to rated power (#5) over the
-    range.'
+    range''s work time, as #4 and #5.'
   unit: GPUs, W per GPU, W, percent, kW
   numerator: null
   denominator: null
   population: GPUs DCGM reports in the target clusters, by the engine's writing scans (gpu_power_samples).
-  window: selected range and now
+  window: selected range (work time only) and now
   filters: *id001
   exclusions: null
   query: grafana/dashboards/ttv-power.json#6
@@ -231,6 +250,10 @@ panels:
   - gpu_idle_floors.idle_watts
   - gpu_idle_floors.estimated
   - scan_runs.started_at
+  - work_hours.time_zone
+  - work_hours.start_hour
+  - work_hours.end_hour
+  - work_hours.days
   freshness: Every writing scan (every 5 min, TTV_SCAN_INTERVAL_SECONDS).
   baseline: null
   direction: neutral
@@ -240,7 +263,7 @@ panels:
     has none; ''No data'' when nothing fresh is reported now; no rows before the first reading.'
   value_kind: observed
   gate: core
-  privileges: SELECT on gpu_power_samples, gpu_idle_floors, cluster_networks, asset_networks, site_networks,
+  privileges: SELECT on gpu_power_samples, gpu_idle_floors, work_hours, cluster_networks, asset_networks, site_networks,
     assets, scan_runs
   cardinality: one row per network and card
   drilldown: null

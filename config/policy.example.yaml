@@ -95,6 +95,15 @@ exclusions:
 #     - {pattern: "A16", watts: 20, estimated: true}
 #     - {pattern: "T4", watts: null}
 
+# Work time (ADR-0013): the Apply page's "GPU power (work hours)" covers the last full work day of it
+# (end - start hours, nights and days off skipped); the power page's by-card views count only readings
+# taken in it. Shown only: the waste rules keep their own windows. Whole hours, local to the time zone.
+# work_hours:
+#   timezone: Asia/Jerusalem
+#   start: 8                                 # from 08:00
+#   end: 20                                  # until 20:00
+#   days: [mon, tue, wed, thu, fri, sat, sun]
+
 # Node pools recorded on intervals: the first matching node selector names the pool.
 pools: []
 #  - name: runai-h100

@@ -15,7 +15,7 @@ from conftest import DSN, MIGRATIONS, T0, server
 from test_engine_clusters_pg import CLUSTER, NODE, FakeKube, FakeThanos, conn, installed, kube
 from test_engine_pg import Clock, FakeSource, rows
 from test_imports_engine import FakeHandoffs, at, down
-from ttv.config import ImportConnection, Policy
+from ttv.config import ImportConnection, Policy, Weekday, WorkHours
 from ttv.engine import ClusterSources, Engine, ImportSource
 from ttv.metrics import EngineMetrics
 from ttv.models import GpuPowerNow, ServerScanServer, ThanosSnapshot
@@ -305,4 +305,37 @@ async def test_the_upgrade_lets_the_grafana_reader_read_the_idle_floors(
     assert await rows(
         store,
         "SELECT has_table_privilege('ttv_test_reader', 'gpu_idle_floors', 'SELECT') AS ok",
+    ) == [{"ok": True}]
+
+
+async def test_a_start_writes_the_work_hours_once(store: PostgresStore) -> None:
+    """The policy's work hours go to work_hours; an unchanged start keeps updated_at (ADR-0013)."""
+    later = T0 + timedelta(days=1)
+    await store.write_work_hours(WorkHours(), T0)
+    await store.write_work_hours(WorkHours(), later)
+    expected = {"time_zone": "Asia/Jerusalem", "start_hour": 8, "end_hour": 20,
+                "days": [1, 2, 3, 4, 5, 6, 7], "updated_at": T0}  # fmt: skip
+    query = "SELECT time_zone, start_hour, end_hour, days, updated_at FROM work_hours"
+    assert await rows(store, query) == [expected]
+    days = frozenset({Weekday.SUN, Weekday.MON, Weekday.TUE, Weekday.WED, Weekday.THU})
+    hours = WorkHours(start=9, end=18, days=days)
+    await store.write_work_hours(hours, later)
+    changed = {**expected, "start_hour": 9, "end_hour": 18, "days": [1, 2, 3, 4, 7]}
+    assert await rows(store, query) == [{**changed, "updated_at": later}]
+
+
+async def test_the_upgrade_lets_the_grafana_reader_read_the_work_hours(
+    store: PostgresStore,
+) -> None:
+    """Migration 0011 copies gpu_power_samples' SELECT grants, so the power page keeps working."""
+    await store.conn.execute(
+        "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'ttv_test_reader')"
+        " THEN CREATE ROLE ttv_test_reader; END IF; END $$"
+    )
+    await store.conn.execute("REVOKE ALL ON work_hours FROM ttv_test_reader")
+    await store.conn.execute("GRANT SELECT ON gpu_power_samples TO ttv_test_reader")
+    migration = (MIGRATIONS / "0011_work_hours.sql").read_text()
+    await store.conn.execute(cast(LiteralString, migration))  # repo-owned SQL, run again
+    assert await rows(
+        store, "SELECT has_table_privilege('ttv_test_reader', 'work_hours', 'SELECT') AS ok"
     ) == [{"ok": True}]

@@ -17,7 +17,7 @@ from ttv.models import Bucket, Category, Decision, Reason, Stage, StageClock
 from ttv.networks import PowerRow
 from ttv.store import AssetRow, Milestone, WorkloadRow
 
-FORMAT = "1"
+FORMAT = "2"
 PREFIX = "ttv_export_"
 FAMILIES: dict[str, tuple[str, ...]] = {
     "info": ("format", "version"),
@@ -94,6 +94,7 @@ WORKLOAD_FIELDS = (
     "busy_window_hours",
     "gpu_power_peak",
     "gpu_power_avg",
+    "gpu_power_work_avg",
     "since",
 )
 _BOOL_FIELDS = frozenset({"window_complete", "recent_complete"})

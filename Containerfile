@@ -39,7 +39,7 @@ paths = {n: pathlib.Path("/app/.venv/bin") / n for n in targets}; \
  && /app/.venv/bin/python -m compileall -q --invalidation-mode unchecked-hash /app/src
 
 FROM ${PYTHON_IMAGE}
-ARG VERSION=0.6.0
+ARG VERSION=0.7.0
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="gpu-ttv" \
       org.opencontainers.image.description="GPU Time-to-Value: ttv-engine, ttv-pricing" \
@@ -57,6 +57,8 @@ COPY --from=build /app/.venv /app/.venv
 COPY --from=build /app/src /app/src
 COPY migrations/ /app/migrations/
 COPY config/ /app/config/
+# Work hours need the time-zone data (ADR-0013): fail the build, not the engine, without it.
+RUN python -c "import zoneinfo; zoneinfo.ZoneInfo('Asia/Jerusalem')"
 USER 1001
 EXPOSE 8080
 CMD ["ttv-engine"]

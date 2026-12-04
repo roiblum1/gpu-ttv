@@ -52,6 +52,11 @@ caBundle:
 #         - {pattern: "B300", watts: 185}    # watts one GPU draws with nothing running
 #         - {pattern: "L40S", watts: 33}     # a reading of your cards replaces the built-in estimate
 #         - {pattern: "T4", watts: null}     # null: no floor, the page says "No idle floor"
+#     work_hours:                            # ADR-0013; the default: 08:00-20:00 Israel time, every day
+#       timezone: Asia/Jerusalem
+#       start: 8
+#       end: 20
+#       days: [sun, mon, tue, wed, thu]      # e.g. Sunday to Thursday only
 policy: {}
 
 # Target clusters the engine reads (schema: config/clusters.example.yaml). Every name must be in the

@@ -22,6 +22,7 @@ from ttv.models import (
     ClusterPod,
     KubeSnapshot,
     OwnerRef,
+    PodPower,
     ServerScanServer,
     ThanosSnapshot,
 )
@@ -334,6 +335,24 @@ async def test_a_model_with_a_counter_at_zero_is_apply_waste(
         "Apply",
         True,
     )
+
+
+async def test_a_scan_writes_both_power_averages_of_a_model(
+    store: PostgresStore, policy: Policy
+) -> None:
+    """ADR-0013: the 24 h average decides, the work-time one is written for the Apply page."""
+    await store.sync_objectives(policy)
+    source, clock = FakeSource(), Clock()
+    source.answers = [[installed()]]
+    metrics = FakePodMetrics({"qwen-kserve-84fd6f5c76-abcde": 0.0})
+    reading = PodPower(peak=0.9, average=0.4, gpus=4, work_average=0.6)
+    snapshot = dataclasses.replace(
+        thanos(), power_by_pod={("team-a", "qwen-kserve-84fd6f5c76-abcde"): reading}
+    )
+    sources = ClusterSources(conn(), FakeKube(kube(model_pod())), FakeThanos(snapshot), metrics)
+    await engine_for(store, policy, source, clock, sources).run_once()
+    query = "SELECT gpu_power_avg, gpu_power_work_avg FROM workloads_now"
+    assert await rows(store, query) == [{"gpu_power_avg": 0.4, "gpu_power_work_avg": 0.6}]
 
 
 async def test_a_denied_pod_proxy_leaves_models_unknown_and_marks_the_source(

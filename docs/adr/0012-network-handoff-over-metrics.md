@@ -1,6 +1,6 @@
 # ADR-0012: One install per network; network2 sends its results to network1 as metrics
 
-- **Status:** accepted 2026-12-02 by the user. Amends ADR-0010 (how a row's network is known); ADR-0010's dropdowns and power page stay.
+- **Status:** accepted 2026-12-02 by the user. Amends ADR-0010 (how a row's network is known); ADR-0010's dropdowns and power page stay. Amended 2026-12-04 by [ADR-0013](0013-work-hours.md): format 2 adds the workload field `gpu_power_work_avg`.
 - **Context:** the user, after v0.4.0: "I can bring between the networks only metrics of the exporter and there is no more connection between the networks besides that […] network2 can't connect into network1 Postgres." Asked further, they confirmed that each network has its own server-scan, that they can install gpu-ttv with a Postgres in network2, and that network1 is the main and monitoring network (Grafana is there) and should get everything: every server and each model's requests.
 - **Code:** `src/ttv/export.py` (the metric contract, both directions), `src/ttv/sources/remote.py` (the import read), `src/ttv/engine.py` (`_publish`, `_read_imports`, `_merge_imports`), `src/ttv/config.py` (`TTV_NETWORK`, `TTV_EXPORT`, `imports:`), `migrations/0009_asset_networks.sql`. Tests: `tests/test_export.py`, `tests/test_remote_source.py`, `tests/test_imports_engine.py`, `tests/test_networks_pg.py`.
 
@@ -12,7 +12,7 @@ v0.4.0 assumed one engine in network1 reads every cluster's kube API. Network2's
 
 **Each network runs its own gpu-ttv**, with its own Postgres, server-scan and clusters. `TTV_NETWORK` names the install's network: every server of its server-scan and every cluster in its clusters file belongs to it.
 
-**Network2 publishes its results on `/metrics`** when `TTV_EXPORT=true`: the same facts it writes to its own database, every scan, dry run included (publishing is not a ledger write). Its Prometheus scrapes them (the chart's ServiceMonitor) and the user's forwarding carries them to network1 like any other exporter. Format 1:
+**Network2 publishes its results on `/metrics`** when `TTV_EXPORT=true`: the same facts it writes to its own database, every scan, dry run included (publishing is not a ledger write). Its Prometheus scrapes them (the chart's ServiceMonitor) and the user's forwarding carries them to network1 like any other exporter. Format 2 (1 before 0.7.0; ADR-0013 added `gpu_power_work_avg`):
 
 | Series | Labels (besides the forwarding's own) | Value |
 |---|---|---|

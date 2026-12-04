@@ -138,6 +138,7 @@ def results() -> Handoff:
                 recent_complete=False,
                 requests_per_gpu_hour=31.25,
                 gpu_power_avg=0.41,
+                gpu_power_work_avg=0.55,
                 since=T0 - timedelta(days=1),
             ),
             WorkloadRow(
@@ -280,8 +281,8 @@ def test_a_missing_carried_series_keeps_the_rest_but_marks_it_incomplete() -> No
     [
         (lambda s: s.pop("info"), "is TTV_EXPORT on there"),
         (
-            lambda s: s.update(info=[Sample({"format": "2", "version": "9.0.0"}, 1.0)]),
-            "exports format ['2']",
+            lambda s: s.update(info=[Sample({"format": "1", "version": "0.6.0"}, 1.0)]),
+            "exports format ['1']",  # a 0.6 network2: upgrade both together (ADR-0013)
         ),
         (lambda s: s.update(scan=[]), "sent no observed_at"),
     ],
@@ -329,7 +330,7 @@ def test_a_scrape_sees_the_last_published_scan_whole() -> None:
 
     collector.publish(results())
     first = generate_latest(registry).decode()
-    assert 'ttv_export_info{format="1",version="0.5.0"} 1.0' in first
+    assert 'ttv_export_info{format="2",version="0.5.0"} 1.0' in first
     assert 'asset_id="dell:n2b"' in first
     assert 'ttv_export_carried{asset_id="dell:n2d"} 1.0' in first
 

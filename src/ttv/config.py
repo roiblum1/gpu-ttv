@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import enum
 import re
-from datetime import timedelta
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -345,6 +347,122 @@ class PowerPolicy(BaseModel):
         return None
 
 
+class Weekday(enum.StrEnum):
+    """A day of the week, as written in the policy."""
+
+    MON = "mon"
+    TUE = "tue"
+    WED = "wed"
+    THU = "thu"
+    FRI = "fri"
+    SAT = "sat"
+    SUN = "sun"
+
+    @property
+    def iso(self) -> int:
+        """
+        ISO day number, Monday 1 to Sunday 7 (Python's `isoweekday`, Postgres's `isodow`).
+
+        Returns:
+            int: The number.
+        """
+        return list(Weekday).index(self) + 1
+
+
+class WorkHours(BaseModel):
+    """
+    Work time: what the Apply page's GPU power and the power page's by-card views cover (ADR-0013).
+
+    Attributes:
+        timezone (str): IANA time zone of the hours, e.g. `Asia/Jerusalem`.
+        start (int): Work time starts at this hour, 0-23.
+        end (int): Work time ends at this hour, 1-24, after `start` (20: until 20:00).
+        days (frozenset[Weekday]): Days with work time.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    timezone: str = "Asia/Jerusalem"
+    start: int = Field(default=8, ge=0, le=23)
+    end: int = Field(default=20, ge=1, le=24)
+    days: frozenset[Weekday] = Field(default=frozenset(Weekday), min_length=1)
+
+    @field_validator("timezone")
+    @classmethod
+    def _known_zone(cls, value: str) -> str:
+        """
+        Refuse a time zone the image's time-zone data does not know.
+
+        Args:
+            value (str): The zone name.
+
+        Returns:
+            str: The name, unchanged.
+
+        Raises:
+            ValueError: Unknown zone.
+        """
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError(f"unknown time zone {value!r} (use e.g. Asia/Jerusalem)") from exc
+        return value
+
+    @model_validator(mode="after")
+    def _start_before_end(self) -> WorkHours:
+        """
+        Refuse hours that end before they start (no work time across midnight).
+
+        Returns:
+            WorkHours: This value.
+
+        Raises:
+            ValueError: `end` is not after `start`.
+        """
+        if self.end <= self.start:
+            raise ValueError(f"work_hours.end ({self.end}) must be after start ({self.start})")
+        return self
+
+    @property
+    def iso_days(self) -> list[int]:
+        """
+        The work days as ISO numbers, Monday 1 to Sunday 7, sorted.
+
+        Returns:
+            list[int]: The numbers.
+        """
+        return sorted(d.iso for d in self.days)
+
+    def last_day(self, now: datetime) -> tuple[tuple[datetime, datetime], ...]:
+        """
+        The last `end - start` hours of work time up to `now`: one work day, nights skipped.
+
+        Args:
+            now (datetime): Timezone-aware.
+
+        Returns:
+            tuple[tuple[datetime, datetime], ...]: `(from, to)` in UTC, newest first.
+        """
+        zone = ZoneInfo(self.timezone)
+        need = timedelta(hours=self.end - self.start)
+        now = now.astimezone(UTC)
+        day = now.astimezone(zone).date()
+        out: list[tuple[datetime, datetime]] = []
+        for _ in range(8):
+            if day.isoweekday() in self.iso_days:
+                midnight = datetime.combine(day, time(0), tzinfo=zone)
+                opens = (midnight + timedelta(hours=self.start)).astimezone(UTC)
+                closes = min((midnight + timedelta(hours=self.end)).astimezone(UTC), now)
+                take = min(need, closes - opens)
+                if take > timedelta(0):
+                    out.append((closes - take, closes))
+                    need -= take
+                if need <= timedelta(0):
+                    break
+            day -= timedelta(days=1)
+        return tuple(out)
+
+
 class Pool(BaseModel):
     """
     A node pool: the first pool whose selector matches a node's labels names it.
@@ -390,6 +508,7 @@ class Policy(BaseModel):
         runai (RunaiPolicy): Run:ai recognition.
         allocated_idle (AllocatedIdlePolicy): GPU utilization rule.
         power (PowerPolicy): GPU power as a second sign of work.
+        work_hours (WorkHours): Work time, for the pages' work-hours power.
         pools (list[Pool]): Node pools, first match wins.
         team_map (TeamMap): Consuming teams.
     """
@@ -406,6 +525,7 @@ class Policy(BaseModel):
     runai: RunaiPolicy = RunaiPolicy()
     allocated_idle: AllocatedIdlePolicy = AllocatedIdlePolicy()
     power: PowerPolicy = PowerPolicy()
+    work_hours: WorkHours = WorkHours()
     pools: list[Pool] = []
     team_map: TeamMap = TeamMap()
 
