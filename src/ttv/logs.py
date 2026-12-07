@@ -56,10 +56,18 @@ def json_handler(stream: TextIO) -> logging.Handler:
     return handler
 
 
-def configure_logging() -> None:
-    """Emit JSON log lines on stdout, from structlog and the standard library alike."""
-    logging.basicConfig(handlers=[json_handler(sys.stdout)], level=logging.INFO)
+def configure_logging(stream: TextIO | None = None) -> None:
+    """
+    Emit JSON log lines, from structlog and the standard library alike.
+
+    Args:
+        stream (TextIO | None): Where to write; None is stdout (`ttv-report --dry-run` uses
+            stderr, so its HTML stays alone on stdout).
+    """
+    out = stream or sys.stdout
+    logging.basicConfig(handlers=[json_handler(out)], level=logging.INFO, force=True)
     structlog.configure(
+        logger_factory=structlog.PrintLoggerFactory(out),
         processors=[*_STAMP, structlog.processors.JSONRenderer()],
         wrapper_class=structlog.make_filtering_bound_logger(logging.INFO),
     )

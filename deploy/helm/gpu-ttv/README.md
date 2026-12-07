@@ -14,6 +14,7 @@ Evidence: `fixture-tested`, and `lab-tested` by an install and upgrade of chart 
 | ServiceMonitor | `serviceMonitor.enabled` | scrapes `/metrics/` |
 | ConfigMaps `-policy`, `-clusters` | policy always; clusters when `clusters` or `imports` is set | a change restarts the engine |
 | NetworkPolicy `<release>-engine` | `networkPolicy.enabled` (default) | engine port from the listed peers; egress only if `networkPolicy.egress` is set |
+| CronJob + ConfigMap `<release>-report`, NetworkPolicy `<release>-report` | `report.enabled` | the daily manager report by mail (ADR-0014); see "Daily report" below |
 | ServiceAccount | `serviceAccount.create` | no token mounted, no RBAC bound |
 | Grafana ConfigMaps | `grafana.dashboards/datasource/alerting.enabled` | sidecar labels; rendered from the repo's `grafana/` through `files/grafana` (a link, no copy), with the network names of `grafana.networks` |
 
@@ -37,6 +38,7 @@ The chart contains no Secret: every credential is an existing Secret you create,
 | `pricing.snapshotsConfigMap` | price snapshots to import instead of the image's (`TTV_PRICING_DIR`) |
 | `grafana.networks` | the two networks' names, default `[network1, network2]`; see "Two networks" below |
 | `grafana.*` | sidecar provisioning; set `grafana.alerting.notifications: false` in a shared Grafana (ADR-0006) |
+| `report.*` | the daily manager report by mail; see "Daily report" below |
 
 The Grafana container itself needs `TTV_PG_HOST`, `TTV_PG_DB`, `TTV_PG_USER`, `TTV_PG_PASSWORD`, `TTV_PG_SSLMODE` and `TTV_PG_SSLROOTCERT` for the provisioned datasource (`grafana/README.md`, "Install").
 
@@ -105,6 +107,38 @@ grafana:
 - **Order.** The first name is the first dropdown.
 - **What the chart checks.** Exactly two names, different from each other. Each name starts with a letter or digit and holds only letters, digits, `_`, `.` and `-`, at most 63 characters, because it is written into the dashboards' SQL and JSON.
 - **How.** The dashboard files carry the placeholders `@@TTV_NETWORK_1@@` and `@@TTV_NETWORK_2@@` in the two dropdowns and in the power charts' colours (first network blue, second orange) only; `templates/grafana.yaml` replaces them. Mounting `grafana/dashboards/` without the chart needs the same replacement (`grafana/README.md`, "Install").
+
+## Daily report
+
+`ttv-report` (same image, ADR-0014) reads the last 24 hours of the ledger in a read-only transaction and sends one HTML mail, with a plain-text copy, through an HTTP mail API. A CronJob runs it at `report.schedule` in `report.timeZone`, 20:00 Israel time by default: one run at a time, no retry of a failed run, 600 s at most.
+
+1. Create the API key Secret and the CA ConfigMap (the API's internal CA chain, PEM). Neither goes in values or in the repo:
+   ```bash
+   oc -n gpu-ttv create secret generic ttv-report-mail --from-file=POST_OFFICE_KEY=./post-office-key
+   oc -n gpu-ttv create configmap ttv-report-mail --from-file=post-office-ca.pem=./post-office-ca.pem
+   ```
+2. Set the values, then `helm upgrade`:
+   ```yaml
+   report:
+     enabled: true
+     grafanaUrl: https://<grafana-host>          # the footer's dashboards link
+     theme: dark                                 # or light
+     mail:
+       url: https://<mail-api-host>/mail/send
+       from: <registered-sender>@<mail-domain>    # the sender the API key is registered with
+       recipients: [<recipient>@<mail-domain>]
+     scope:
+       clusterPattern: "llm|bpod"                 # every number is limited to these clusters
+     egress: []                                   # with networkPolicy.enabled: Postgres and the mail API
+   ```
+3. Preview without sending: `ttv-report --dry-run` prints the HTML (`--format text` the text) wherever this image can reach the database, with `TTV_DATABASE_URL` set and `--config` naming a copy of the `<release>-report` ConfigMap's `report.yaml`. Send once now: `oc -n gpu-ttv create job --from=cronjob/<release>-report report-test`. The pod logs `"result": "SENT-OK"` with the number of recipients accepted, never their addresses or the key.
+4. A failed run (mail API not 2xx, a rejected recipient, no database) fails the Job; OpenShift's `KubeJobFailed` alert fires. A run retries only a request that never reached the API, so it never sends two mails.
+5. Changing `report.scope` or `report.mail.recipients` takes effect at the next run after `helm upgrade`; no image build.
+6. Replacing an earlier report CronJob (for example a hand-made `ttv-daily-report`): delete it after the first good run of this one, or managers get two mails.
+
+## Upgrading from 0.7.x
+
+0.8.0 adds the daily report (ADR-0014). It is off by default; nothing else changes: no migration, and the metrics between the networks stay format 2. Enable it on network1 only (above).
 
 ## Upgrading from 0.6.x
 

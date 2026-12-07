@@ -162,6 +162,39 @@ app.kubernetes.io/component: {{ .component }}
 {{- if eq (index $nets 0) (index $nets 1) -}}
 {{- fail (printf "grafana.networks: the two networks need different names, both are %q (ADR-0010)" (index $nets 0)) -}}
 {{- end -}}
+{{- $r := .Values.report -}}
+{{- if $r.enabled -}}
+{{- if not .Values.database.existingSecret -}}
+{{- fail "report.enabled needs database.existingSecret: the report reads the ledger (ADR-0014)" -}}
+{{- end -}}
+{{- if not (hasPrefix "https://" ($r.mail.url | default "")) -}}
+{{- fail "report.mail.url: the mail API's https URL, e.g. https://<mail-api-host>/mail/send" -}}
+{{- end -}}
+{{- if not $r.mail.from -}}
+{{- fail "report.mail.from: the sender address the API key is registered with" -}}
+{{- end -}}
+{{- if not $r.mail.recipients -}}
+{{- fail "report.mail.recipients: list at least one address" -}}
+{{- end -}}
+{{- if or (not $r.mail.apiKeySecret) (not $r.mail.caConfigMap) -}}
+{{- fail "report.mail: apiKeySecret (the API key) and caConfigMap (the API's CA chain) name existing objects" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The report's settings file (ADR-0014); file paths match the CronJob's mounts. */}}
+{{- define "gpu-ttv.reportFile" -}}
+{{- $r := .Values.report -}}
+{{- $scope := dict "cluster_pattern" $r.scope.clusterPattern "test_cluster_pattern" $r.scope.testClusterPattern "test_workload_pattern" $r.scope.testWorkloadPattern "underutilized_reasons" $r.scope.underutilizedReasons -}}
+{{- if $r.scope.label -}}
+{{- $_ := set $scope "label" $r.scope.label -}}
+{{- end -}}
+{{- $mail := dict "url" $r.mail.url "from" $r.mail.from "recipients" $r.mail.recipients "api_key_file" "/var/run/secrets/ttv/report-mail/api-key" "ca_file" "/etc/pki/ttv-report-mail/ca.pem" "timeout_seconds" $r.mail.timeoutSeconds -}}
+{{- $file := dict "timezone" $r.timeZone "theme" ($r.theme | default "dark") "networks" .Values.grafana.networks "scope" $scope "mail" $mail -}}
+{{- if $r.grafanaUrl -}}
+{{- $_ := set $file "grafana_url" $r.grafanaUrl -}}
+{{- end -}}
+{{- toYaml $file -}}
 {{- end -}}
 
 {{/* Restart the engine when a file it reads only at startup changes. */}}

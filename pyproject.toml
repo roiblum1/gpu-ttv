@@ -1,6 +1,6 @@
 [project]
 name = "gpu-ttv"
-version = "0.7.0"
+version = "0.8.0"
 description = "GPU Time-to-Value platform: stage ownership, idle GPU-hours and AWS-equivalent value per GPU server"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
@@ -25,6 +25,7 @@ Repository = "https://github.com/roiblum1/gpu-ttv"
 [project.scripts]
 ttv-engine = "ttv.main:main"
 ttv-pricing = "ttv.pricing.cli:main"
+ttv-report = "ttv.report.cli:main"
 
 [build-system]
 requires = ["hatchling"]

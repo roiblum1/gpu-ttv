@@ -60,3 +60,13 @@ grafana:
     enabled: true
   alerting:
     enabled: true
+report:
+  enabled: true
+  grafanaUrl: https://grafana.apps.ocp4-prod-gpu-site1.example.internal
+  mail:
+    url: https://mail-api.example.internal/mail/send
+    from: gpu-ttv@example.internal
+    recipients: [manager-a@example.internal, manager-b@example.internal]
+  egress:
+    - to: [{ipBlock: {cidr: 10.0.0.0/8}}]
+      ports: [{port: 443, protocol: TCP}, {port: 5432, protocol: TCP}]

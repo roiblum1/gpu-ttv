@@ -1,0 +1,131 @@
+{{- if .Values.report.enabled -}}
+{{- $r := .Values.report -}}
+{{- $sel := dict "ctx" . "component" "report" -}}
+# The daily manager report (ADR-0014): reads the ledger read-only and posts one mail per run.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "gpu-ttv.fullname" . }}-report
+  labels:
+    {{- include "gpu-ttv.labels" . | nindent 4 }}
+    app.kubernetes.io/component: report
+data:
+  report.yaml: {{ include "gpu-ttv.reportFile" . | quote }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "gpu-ttv.fullname" . }}-report
+  labels:
+    {{- include "gpu-ttv.labels" . | nindent 4 }}
+    app.kubernetes.io/component: report
+spec:
+  schedule: {{ $r.schedule | quote }}
+  timeZone: {{ $r.timeZone | quote }}
+  # One run is one mail: never two at once, never a retry that could send twice.
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: {{ $r.activeDeadlineSeconds }}
+      template:
+        metadata:
+          labels:
+            {{- include "gpu-ttv.selectorLabels" $sel | nindent 12 }}
+        spec:
+          restartPolicy: Never
+          serviceAccountName: {{ include "gpu-ttv.serviceAccountName" . }}
+          automountServiceAccountToken: false
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- toYaml .Values.podSecurityContext | nindent 12 }}
+          containers:
+            - name: report
+              image: {{ include "gpu-ttv.image" . }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              command: ["ttv-report"]
+              env:
+                - name: TTV_REPORT_FILE
+                  value: /etc/ttv/report/report.yaml
+                - name: TTV_DATABASE_URL
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.database.existingSecret }}
+                      key: {{ .Values.database.urlKey }}
+              resources:
+                {{- toYaml $r.resources | nindent 16 }}
+              securityContext:
+                {{- toYaml .Values.containerSecurityContext | nindent 16 }}
+              volumeMounts:
+                - name: config
+                  mountPath: /etc/ttv/report
+                  readOnly: true
+                - name: mail-key
+                  mountPath: /var/run/secrets/ttv/report-mail
+                  readOnly: true
+                - name: mail-ca
+                  mountPath: /etc/pki/ttv-report-mail
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: config
+              configMap:
+                name: {{ include "gpu-ttv.fullname" . }}-report
+            - name: mail-key
+              secret:
+                secretName: {{ $r.mail.apiKeySecret }}
+                defaultMode: 0440
+                items:
+                  - key: {{ $r.mail.apiKeyKey }}
+                    path: api-key
+            - name: mail-ca
+              configMap:
+                name: {{ $r.mail.caConfigMap }}
+                items:
+                  - key: {{ $r.mail.caKey }}
+                    path: ca.pem
+            - name: tmp
+              emptyDir:
+                sizeLimit: 16Mi
+          {{- with $r.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $r.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- if .Values.networkPolicy.enabled }}
+---
+# The report takes no connections; egress, when listed, adds DNS (Postgres and the mail API).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "gpu-ttv.fullname" . }}-report
+  labels:
+    {{- include "gpu-ttv.labels" . | nindent 4 }}
+    app.kubernetes.io/component: report
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "gpu-ttv.selectorLabels" $sel | nindent 6 }}
+  policyTypes: {{ toJson (ternary (list "Ingress" "Egress") (list "Ingress") (not (empty $r.egress))) }}
+  ingress: []
+  {{- if $r.egress }}
+  egress:
+    - ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+        - {port: 5353, protocol: UDP}
+        - {port: 5353, protocol: TCP}
+    {{- toYaml $r.egress | nindent 4 }}
+  {{- end }}
+{{- end }}
+{{- end }}

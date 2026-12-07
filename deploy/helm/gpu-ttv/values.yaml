@@ -176,6 +176,46 @@ networkPolicy:
   # Resolve each name from a pod in this namespace: split-horizon DNS can give pods another address.
   egress: []
 
+# Daily manager report by mail (ADR-0014): a CronJob that reads the ledger read-only and posts one HTML
+# mail through an HTTP mail API. Needs database.existingSecret. The API key and the API's CA chain come
+# from an existing Secret and ConfigMap; no secret is ever in these values. Changing the scope or the
+# recipients needs only `helm upgrade`, no new image. Try it with:
+#   oc create job --from=cronjob/<release>-report report-test   (sends one mail now)
+report:
+  enabled: false
+  schedule: "0 20 * * *"
+  timeZone: Asia/Jerusalem          # the CronJob's zone and the mail's dates
+  theme: dark                       # dark (stays dark in every mail client) or light
+  grafanaUrl: ""                    # Grafana's base URL for the footer link; empty: no link
+  mail:
+    url: ""                         # https://<mail-api-host>/mail/send
+    from: ""                        # the sender the API key is registered with (else HTTP 403)
+    recipients: []
+    apiKeySecret: ttv-report-mail   # existing Secret holding the API key
+    apiKeyKey: POST_OFFICE_KEY
+    caConfigMap: ttv-report-mail    # existing ConfigMap with the API's internal CA chain (PEM)
+    caKey: post-office-ca.pem
+    timeoutSeconds: 30
+  scope:                            # Postgres regexes, case-insensitive (~*)
+    clusterPattern: "llm|bpod"      # the clusters the report covers; every number is limited to them
+    testClusterPattern: "prep|test" # of those, the test clusters
+    testWorkloadPattern: "lab|test" # namespaces or model names that are for test
+    underutilizedReasons: [LOW_USE, NO_REAL_DEMAND]
+    label: ""                       # the clusters' name in the mail; empty: the pattern, "|" as " / "
+  activeDeadlineSeconds: 600
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+  nodeSelector: {}
+  tolerations: []
+  # Egress rules for the report's pod (with networkPolicy.enabled). Empty: egress is not restricted.
+  # When set, DNS is added; list Postgres and the mail API.
+  egress: []
+
 # Provisioning ConfigMaps for a sidecar-based Grafana (e.g. the grafana chart's k8s-sidecar), rendered
 # from the repo's grafana/ files. The Grafana container needs TTV_PG_* (grafana/README.md, "Install").
 grafana:

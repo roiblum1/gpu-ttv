@@ -20,6 +20,7 @@ import yaml
 from grafana_sql import NETWORK_TOKENS, with_networks
 from ttv.config import ClustersFile, Policy, Settings
 from ttv.models import Stage
+from ttv.report.config import ReportConfig
 
 ROOT = Path(__file__).resolve().parents[1]
 CHART = ROOT / "deploy/helm/gpu-ttv"
@@ -495,7 +496,12 @@ def test_only_the_engine_runs(
 ) -> None:
     for docs in (default_docs, full_docs):
         assert list(by_kind(docs, "Deployment")) == ["ttv-gpu-ttv-engine"]
-        assert list(by_kind(docs, "NetworkPolicy")) == ["ttv-gpu-ttv-engine"]
+    assert list(by_kind(default_docs, "NetworkPolicy")) == ["ttv-gpu-ttv-engine"]
+    # The daily report (ADR-0014) is a CronJob with its own policy, not a second engine.
+    assert sorted(by_kind(full_docs, "NetworkPolicy")) == [
+        "ttv-gpu-ttv-engine",
+        "ttv-gpu-ttv-report",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -558,3 +564,96 @@ def test_engine_probes_and_metrics(full_docs: list[dict[str, Any]]) -> None:
     assert eng["readinessProbe"]["httpGet"]["path"] == "/readyz"
     monitor = next(iter(by_kind(full_docs, "ServiceMonitor").values()))
     assert monitor["spec"]["endpoints"][0]["path"] == "/metrics/"
+
+
+# --- Daily report (ADR-0014) -------------------------------------------------------------------
+
+
+def report_job(docs: list[dict[str, Any]]) -> dict[str, Any]:
+    """The report CronJob."""
+    return next(
+        d for d in docs if d["kind"] == "CronJob" and d["metadata"]["name"].endswith("-report")
+    )
+
+
+def test_the_report_is_off_by_default(default_docs: list[dict[str, Any]]) -> None:
+    assert not [d for d in default_docs if d["metadata"]["name"].endswith("-report")]
+
+
+def test_the_report_cronjob_has_the_spec_shape(full_docs: list[dict[str, Any]]) -> None:
+    job = report_job(full_docs)["spec"]
+    assert (job["schedule"], job["timeZone"], job["concurrencyPolicy"]) == (
+        "0 20 * * *", "Asia/Jerusalem", "Forbid",
+    )  # fmt: skip
+    assert (job["successfulJobsHistoryLimit"], job["failedJobsHistoryLimit"]) == (3, 3)
+    run = job["jobTemplate"]["spec"]
+    assert (run["backoffLimit"], run["activeDeadlineSeconds"]) == (0, 600)
+    pod = run["template"]["spec"]
+    assert pod["restartPolicy"] == "Never" and pod["automountServiceAccountToken"] is False
+    [container] = pod["containers"]
+    assert container["command"] == ["ttv-report"]
+    assert DIGEST_REF.match(container["image"])
+    assert container["securityContext"]["readOnlyRootFilesystem"] is True
+    variables = {e["name"]: e for e in container["env"]}
+    assert variables["TTV_DATABASE_URL"]["valueFrom"]["secretKeyRef"] == {
+        "name": "ttv-database", "key": "url",
+    }  # fmt: skip
+    volumes = {v["name"]: v for v in pod["volumes"]}
+    assert volumes["mail-key"]["secret"]["secretName"] == "ttv-report-mail"
+    assert volumes["mail-key"]["secret"]["items"] == [{"key": "POST_OFFICE_KEY", "path": "api-key"}]
+    assert volumes["mail-ca"]["configMap"]["items"] == [
+        {"key": "post-office-ca.pem", "path": "ca.pem"}
+    ]
+
+
+def test_the_report_settings_load_and_name_the_mounted_files(
+    full_docs: list[dict[str, Any]],
+) -> None:
+    raw = yaml.safe_load(config_map_file(full_docs, "-report", "report.yaml"))
+    settings = ReportConfig.model_validate(raw)
+    assert settings.networks == ["network1", "network2"]
+    assert settings.theme == "dark"
+    assert settings.scope.cluster_pattern == "llm|bpod" and settings.scope.clusters == "llm / bpod"
+    assert settings.mail is not None
+    pod = report_job(full_docs)["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+    mounts = {m["mountPath"] for m in pod["containers"][0]["volumeMounts"]}
+    for path in (settings.mail.api_key_file, settings.mail.ca_file):
+        assert str(path.parent) in mounts, path
+    assert "POST_OFFICE_KEY" not in config_map_file(full_docs, "-report", "report.yaml")
+
+
+def test_changing_the_scope_or_recipients_needs_no_new_image() -> None:
+    docs = render(CHART, "-f", str(FULL_VALUES), "--set", "report.scope.clusterPattern=gpu-prod",
+                  "--set", "report.mail.recipients={x@example.internal}")  # fmt: skip
+    raw = yaml.safe_load(config_map_file(docs, "-report", "report.yaml"))
+    assert raw["scope"]["cluster_pattern"] == "gpu-prod"
+    assert raw["mail"]["recipients"] == ["x@example.internal"]
+
+
+def test_the_report_pod_takes_no_connections_and_egress_adds_dns(
+    full_docs: list[dict[str, Any]],
+) -> None:
+    policy = next(
+        d for d in full_docs
+        if d["kind"] == "NetworkPolicy" and d["metadata"]["name"].endswith("-report")
+    )  # fmt: skip
+    spec = policy["spec"]
+    assert spec["podSelector"]["matchLabels"]["app.kubernetes.io/component"] == "report"
+    assert spec["policyTypes"] == ["Ingress", "Egress"] and spec["ingress"] == []
+    assert {"port": 53, "protocol": "UDP"} in spec["egress"][0]["ports"]
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        (["--set", "database.existingSecret="], "needs database.existingSecret"),
+        (["--set", "report.mail.url=http://mail.example.internal/send"], "/report/mail/url"),
+        (["--set", "report.mail.from="], "report.mail.from"),
+        (["--set", "report.mail.recipients=null"], "report.mail.recipients"),
+        (["--set", "report.mail.apiKeySecret="], "apiKeySecret"),
+    ],
+    ids=["no-database", "plain-http", "no-sender", "no-recipients", "no-key-secret"],
+)
+def test_an_incomplete_report_is_refused(change: list[str], message: str) -> None:
+    result = helm_template(CHART, "-f", str(FULL_VALUES), *change)
+    assert result.returncode != 0 and message in result.stderr, result.stderr

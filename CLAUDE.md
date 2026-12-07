@@ -12,7 +12,7 @@ GPU Time-to-Value platform: tracks GPU servers from their first appearance in se
 
 ## Rules that are easy to break
 
-- **Read-only everywhere** outside our own Postgres: no writes to server-scan, UCS/OpenManage/Intersight, or clusters. A hook refuses mutating `oc`/`kubectl`/`helm` commands; installs are the user's to run. The one exception is a lab cluster the user approved: its API URL is listed in the gitignored `.claude/lab-clusters.local`, and the command must name a kubeconfig, by literal path, whose servers are all on that list. Synthetic service probes stay disabled unless a service is authorised in config.
+- **Read-only everywhere** outside our own Postgres: no writes to server-scan, UCS/OpenManage/Intersight, or clusters. A hook refuses mutating `oc`/`kubectl`/`helm` commands; installs are the user's to run. The one exception is a lab cluster the user approved: its API URL is listed in the gitignored `.claude/lab-clusters.local`, and the command must name a kubeconfig, by literal path, whose servers are all on that list. Synthetic service probes stay disabled unless a service is authorised in config. The one outbound write is the daily report's mail POST (ADR-0014), to the configured mail API only.
 - The engine runs `--dry-run` (classify and log, no writes) against production for at least a day, and the user reviews it, before ledger writes are enabled (§20.6).
 - **Unknown is never zero.** Stale sources, missing telemetry, unpriced GPU models and time before observation stay visible as UNKNOWN or a lower bound (`≥ X`). A partial listing never closes intervals.
 - **Label evidence honestly:** `documented`, `fixture-tested`, `lab-tested`, `production-verified`. Fixtures and the sandbox below are never production evidence.
