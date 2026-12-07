@@ -86,15 +86,16 @@ def test_the_server_wall_has_a_tile_per_server_and_per_model() -> None:
 
 
 def test_test_clusters_and_models_show_gpus_by_type() -> None:
+    """A test model on a test cluster is on those servers already: counted once (scout)."""
     lines = render(sample(), config()).text.splitlines()
-    assert "28 GPUs for test" in lines
+    assert "20 GPUs for test" in lines  # 16 on prep + qwen's 4 elsewhere; not scout's 8 again
     assert (
-        "16 on prep/test clusters (16\u00d7 H100 80GB) · 12 on 2 models for test · 5.5% of the "
-        "network" in lines
+        "16 on prep/test clusters (16\u00d7 H100 80GB) · 4 more on lab/test models elsewhere · "
+        "2 models for test · 3.9% of the network" in lines
     )
     assert "ocp4-llm-prep — 2 servers of 8\u00d7 H100 80GB" in lines
     assert "qwen (llm-lab) — 4\u00d7 H100 80GB, lab/test name" in lines
-    assert "scout (inference) — 8\u00d7 H100 80GB, test cluster" in lines
+    assert "scout (inference) — 8\u00d7 H100 80GB, on a test cluster" in lines
 
 
 def test_networks_keep_their_colors_and_order() -> None:
@@ -164,12 +165,21 @@ def test_where_the_gpus_are_adds_up_to_the_fleet() -> None:
     """One stacked bar for the fleet and one per network; its parts sum to the fleet."""
     text = render(sample(), config()).text
     assert "Where the 832 GPUs are now" in text
-    for label, value in (("In use", "672 81%"), ("Nothing running", "68 8.2%"),
-                         ("Not served enough", "14 1.7%"), ("Other idle", "46 5.5%"),
-                         ("In repair", "8 1%"), ("No data", "24 2.9%")):  # fmt: skip
+    for label, value in (("In use", "652 78%"), ("For test", "20 2.4%"),
+                         ("Nothing running", "68 8.2%"), ("Not served enough", "14 1.7%"),
+                         ("Other idle", "46 5.5%"), ("In repair", "8 1%"),
+                         ("No data", "24 2.9%")):  # fmt: skip
         assert f"{label}\n{value}" in text, label
-    assert "80% in use · 8.6% nothing running · 2% not served enough" in text
-    assert split([672, 68, 14, 46, 8, 24], 692) == [558, 57, 12, 38, 7, 20]
+    dot = "\u25cf"
+    assert (
+        f"{dot} 76% in use {dot} 3.9% for test {dot} 8.6% nothing running {dot} 2% not served"
+        in text
+    )
+    html = render(sample(), config()).html
+    dark = THEMES["dark"]
+    for color in (dark.green, dark.cyan, dark.red, dark.amber, dark.violet):
+        assert f'<span style="color:{color};font-size:16px;line-height:16px;">{dot}</span>' in html
+    assert split([652, 20, 68, 14, 46, 8, 24], 692) == [541, 17, 57, 12, 38, 7, 20]
     assert sum(split([1, 999], 100)) == 100 and split([1, 999], 100)[0] == 3  # always visible
     assert split([0, 0], 100) == [0, 0]
 

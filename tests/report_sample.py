@@ -42,7 +42,8 @@ def sample(**changes: Any) -> ReportData:
         now=NOW,
         fleet=(Fleet(N1, 64, 512), Fleet(N2, 40, 320)),
         composition=(
-            Part(N1, "in_use", 410),
+            Part(N1, "in_use", 390),
+            Part(N1, "test", 20),
             Part(N1, "empty", 44),
             Part(N1, "not_served", 10),
             Part(N1, "other_waste", 24),

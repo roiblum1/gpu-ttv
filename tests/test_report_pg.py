@@ -351,7 +351,8 @@ def test_the_fleet_is_only_the_clusters_in_scope(data: ReportData) -> None:
 
 def test_where_the_gpus_are_sums_to_the_fleet(data: ReportData) -> None:
     assert data.composition == (
-        Part(N1, "empty", 16), Part(N1, "in_use", 16), Part(N1, "not_served", 8),
+        Part(N1, "empty", 16), Part(N1, "in_use", 8), Part(N1, "not_served", 8),
+        Part(N1, "test", 8),
         Part(N2, "empty", 8), Part(N2, "other_waste", 8),
     )  # fmt: skip
     for fleet in data.fleet:
@@ -465,6 +466,7 @@ def test_dry_run_prints_the_report_and_sends_nothing(
     assert "16 GPUs with nothing running clearly unused" in out
     assert "8 GPUs with nothing running clearly unused" in out
     assert "ocp4-llm-prep — 1 server of 8\u00d7 H100 80GB" in out
+    assert "14 GPUs for test" in out  # 8 on llm-prep + qwen 4 + thing 2; scout's 8 once
     events = [json.loads(line) for line in err.splitlines()]
     assert [e["event"] for e in events] == ["report.rendered", "report.dry_run"]
     assert events[0]["unused_gpus"] == 24 and events[0]["fleet_gpus"] == 56

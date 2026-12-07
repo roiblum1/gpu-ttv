@@ -31,6 +31,7 @@ NARROW_ROW, WIDE_ROW = 13, 6  # tiles per row
 NARROW_CAP, WIDE_CAP = 39, 12  # tiles shown at most
 MAX_LINES = 8
 TIMES = "\u00d7"  # the multiplication sign, as in "8x H200"
+DOT = "\u25cf"  # a status's colored dot
 STALE_SCAN = timedelta(hours=1)
 FRESH_POWER = timedelta(minutes=30)
 REASON_WORDS = {
@@ -67,7 +68,8 @@ class Theme:
         orange (str): Second network.
         red (str): Nothing running.
         amber (str): Not served enough.
-        gray (str): Test clusters and models, waiting servers.
+        gray (str): Waiting servers.
+        cyan (str): For test: test clusters and models.
         green (str): In use.
         violet (str): Other idle GPUs.
         repair (str): In repair.
@@ -95,6 +97,7 @@ class Theme:
     red: str
     amber: str
     gray: str
+    cyan: str
     green: str
     violet: str
     repair: str
@@ -109,7 +112,8 @@ THEMES = {
         strong="#ffffff", muted="#8fa0bb", faint="#5f6f8a", track="#1c2740", header="#0b1a3a",
         header_image="linear-gradient(135deg,#1d4ed8 0%,#1e3a8a 38%,#0b1a3a 78%,#0d1424 100%)",
         header_sub="#a9bfe3", note="#111d36", warn_bg="#3a1420", blue="#5b9dff",
-        orange="#ff9152", red="#ff5d6c", amber="#ffc145", gray="#8b9ab0", green="#34d399",
+        orange="#ff9152", red="#ff5d6c", amber="#ffc145", gray="#8b9ab0", cyan="#38bdf8",
+        green="#34d399",
         violet="#a78bfa", repair="#64748b", no_data="#3b4a66", on_accent="#0b1120",
         medals=("#ffc145", "#c9d3e0", "#e09a6b"),
     ),
@@ -118,13 +122,15 @@ THEMES = {
         strong="#0f172a", muted="#5a6b7d", faint="#8899aa", track="#e6ebf1", header="#1a365d",
         header_image="linear-gradient(135deg,#2d6cdf 0%,#1a365d 60%,#13294b 100%)",
         header_sub="#c9d6ea", note="#f0f5fd", warn_bg="#fdecea", blue="#2d6cdf",
-        orange="#e8734a", red="#d64545", amber="#c9930a", gray="#8899aa", green="#12a37a",
+        orange="#e8734a", red="#d64545", amber="#c9930a", gray="#8899aa", cyan="#0891b2",
+        green="#12a37a",
         violet="#7c5cdb", repair="#94a3b8", no_data="#cbd5e1", on_accent="#ffffff",
         medals=("#e0a800", "#a7b1bf", "#c87941"),
     ),
 }  # fmt: skip
 PARTS = (
     ("in_use", "In use"),
+    ("test", "For test"),
     ("empty", "Nothing running"),
     ("not_served", "Not served enough"),
     ("other_waste", "Other idle"),
@@ -629,7 +635,7 @@ class _Report:
             str: The color.
         """
         t = self.t
-        return {"in_use": t.green, "empty": t.red, "not_served": t.amber,
+        return {"in_use": t.green, "test": t.cyan, "empty": t.red, "not_served": t.amber,
                 "other_waste": t.violet, "repair": t.repair}.get(part, t.no_data)  # fmt: skip
 
     def composition(self, network: str | None = None) -> list[tuple[str, str, int]]:
@@ -830,7 +836,7 @@ class _Report:
             ("Waste / day", money(self.unused_usd, self.unused_unpriced) if known else "No data",
              f"{num(self.unused_hours)} GPU-h at AWS prices", t.red),
             ("Models for test", num(len(self.models)), f"on {plural(self.model_gpus, 'GPU')}",
-             t.gray),
+             t.cyan),
             ("Under-used", num(len(self.under)), f"{plural(self.under_gpus, 'GPU')} · to check",
              t.amber),
         ]  # fmt: skip
@@ -938,11 +944,18 @@ class _Report:
             colors = [self.part_color(k) for k, _, _ in parts_]
             stacked = cells(t, list(zip(widths, colors, strict=True)), width, 8)
             total = sum(g for _, _, g in parts_)
-            words = " · ".join(f"{percent(g, total)} {label.lower()}" for _, label, g in parts_)
+            key = "&nbsp; ".join(
+                f'<span style="white-space:nowrap;">'
+                f'<span style="color:{self.part_color(k)};font-size:16px;line-height:16px;">'
+                f"{DOT}</span>&nbsp;"
+                f'<b style="color:{t.text};font-weight:600;">{esc(percent(g, total))}</b> '
+                f"{esc(label.lower())}</span>"
+                for k, label, g in parts_
+            )
             rows.append(
                 f'<tr><td style="padding:8px 16px 0 16px;">{stacked}'
-                f'<div style="{FONT}font-size:11px;color:{t.faint};padding-top:6px;">'
-                f"{esc(words)}</div></td></tr>"
+                f'<div style="{FONT}font-size:11px;line-height:20px;color:{t.muted};'
+                f'padding-top:6px;">{key}</div></td></tr>'
             )
         rows += self.empty_wall(network, gpus)
         rows += self.not_served_wall(network, gpus)
@@ -1074,7 +1087,10 @@ class _Report:
 
     def test_wall(self, network: str, fleet_gpus: int) -> list[str]:
         """
-        FOR TEST: a gray tile per server on a test cluster, an outlined one per model for test.
+        FOR TEST: a tile per server on a test cluster, an outlined one per model for test.
+
+        A model for test that runs on a test cluster is on those servers already: the total adds
+        only the test models running elsewhere.
 
         Args:
             network (str): Network.
@@ -1086,35 +1102,37 @@ class _Report:
         t = self.t
         groups = [g for g in self.d.test_clusters if g.network == network]
         models: Sequence[ModelForTest] = [m for m in self.d.test_models if m.network == network]
-        on_clusters, on_models = sum(g.total_gpus for g in groups), sum(m.gpus for m in models)
+        on_clusters = sum(g.total_gpus for g in groups)
+        elsewhere = sum(m.gpus for m in models if not m.on_test_cluster)
+        total = on_clusters + elsewhere
         clusters = ReportScope.words(self.scope.test_cluster_pattern)
         names = ReportScope.words(self.scope.test_workload_pattern)
         types = kinds((g.model, g.total_gpus) for g in groups)
         sub = esc(
             f"{num(on_clusters)} on {clusters} clusters"
             + (f" ({types})" if types else "")
-            + f" · {num(on_models)} on {plural(len(models), 'model')} for test"
-            + f" · {percent(on_clusters + on_models, fleet_gpus) or '—'} of the network"
+            + (f" · {num(elsewhere)} more on {names} models elsewhere" if elsewhere else "")
+            + f" · {plural(len(models), 'model')} for test"
+            + f" · {percent(total, fleet_gpus) or '—'} of the network"
         )
-        total = on_clusters + on_models
-        rows = [self.heading(t.gray, num(total), f"{'GPU' if total == 1 else 'GPUs'} for test",
+        rows = [self.heading(t.cyan, num(total), f"{'GPU' if total == 1 else 'GPUs'} for test",
                              sub)]  # fmt: skip
-        servers = [tile(t, str(g.gpus_per_server), card(g.model).split()[0], t.gray)
+        servers = [tile(t, str(g.gpus_per_server), card(g.model).split()[0], t.cyan)
                    for g in groups for _ in range(g.servers)]  # fmt: skip
-        boxes = [tile(t, num(m.gpus), short(parts(m.workload)[0]), t.gray, outline=True, wide=True)
+        boxes = [tile(t, num(m.gpus), short(parts(m.workload)[0]), t.cyan, outline=True, wide=True)
                  for m in models]  # fmt: skip
         lines = [
-            (t.gray, f"{self.strong(g.cluster)} — {esc(plural(g.servers, 'server'))} of "
+            (t.cyan, f"{self.strong(g.cluster)} — {esc(plural(g.servers, 'server'))} of "
                      f"{g.gpus_per_server}{TIMES} {esc(card(g.model))}")
             for g in groups
         ]  # fmt: skip
         for m in models:
             name, namespace = parts(m.workload)
-            why = "test cluster" if m.on_test_cluster else f"{names} name"
+            why = "on a test cluster" if m.on_test_cluster else f"{names} name"
             gpu = (f"{m.gpus:,}{TIMES} {card(m.gpu_model)}" if "," not in m.gpu_model
                    else f"{plural(m.gpus, 'GPU')} ({card(m.gpu_model)})")  # fmt: skip
             where = f" ({namespace})" if namespace else ""
-            lines.append((t.gray, f"{self.strong(name)}{esc(where)} — {esc(gpu)}, {esc(why)}"))
+            lines.append((t.cyan, f"{self.strong(name)}{esc(where)} — {esc(gpu)}, {esc(why)}"))
         walls = [wall(t, servers, NARROW_ROW, NARROW_CAP, "server"),
                  wall(t, boxes, WIDE_ROW, WIDE_CAP, "model")]  # fmt: skip
         return rows + self.wall_rows(walls, lines)

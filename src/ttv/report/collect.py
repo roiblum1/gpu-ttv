@@ -28,13 +28,16 @@ WHERE ended_at IS NULL AND cluster ~* %(cf)s
 GROUP BY 1
 """
 
-# Where the fleet's GPUs are now: a server's open buckets sum to its GPUs, so the parts sum to
-# the fleet. Parts: in_use, empty, not_served (under-used reasons), other_waste, repair, no_data.
+# Where the fleet's GPUs are now; a server's open buckets sum to its GPUs, so the parts sum to the
+# fleet. First match wins: empty and not_served (the waste) before test (on a test cluster or held
+# by a test-named workload), so "nothing running" equals "Unused today" (ADR-0014).
 COMPOSITION: LiteralString = """
 SELECT coalesce(ttv_network(cluster, asset_id), 'Unknown') AS network,
-       CASE WHEN category = 'PRODUCTIVE' THEN 'in_use'
-            WHEN category = 'IDLE' AND stage = 'EMPTY' THEN 'empty'
+       CASE WHEN category = 'IDLE' AND stage = 'EMPTY' THEN 'empty'
             WHEN category = 'IDLE' AND reason_code = ANY(%(reasons)s) THEN 'not_served'
+            WHEN category IN ('PRODUCTIVE', 'IDLE')
+                 AND (cluster ~* %(tc)s OR coalesce(holder_ref, '') ~* %(tw)s) THEN 'test'
+            WHEN category = 'PRODUCTIVE' THEN 'in_use'
             WHEN category = 'IDLE' THEN 'other_waste'
             WHEN category = 'NOT_CHARGED' THEN 'repair'
             ELSE 'no_data' END AS part,
@@ -240,7 +243,7 @@ class Part:
 
     Attributes:
         network (str): Network.
-        part (str): in_use, empty, not_served, other_waste, repair or no_data.
+        part (str): in_use, test, empty, not_served, other_waste, repair or no_data.
         gpus (int): GPUs.
     """
 
