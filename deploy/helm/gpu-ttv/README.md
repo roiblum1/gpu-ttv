@@ -136,6 +136,10 @@ grafana:
 5. Changing `report.scope` or `report.mail.recipients` takes effect at the next run after `helm upgrade`; no image build.
 6. Replacing an earlier report CronJob (for example a hand-made `ttv-daily-report`): delete it after the first good run of this one, or managers get two mails.
 
+## Upgrading from 0.9.0
+
+0.9.1 changes the report's numbers, in both layouts (ADR-0014, the 0.9.1 amendment). Any GPU on a test cluster or held by a test- or lab-named workload is now non-production, whatever it does. So an empty server on a prep cluster no longer counts as idle, and a lab model with little traffic is no longer a model to review: idle now and idle cost can be lower than in the last 0.9.0 mail ("vs yesterday" uses the new rule on both days). The brief's fleet bar has eight parts instead of five, and "Where to act" lists every idle server, costliest first. No migration; the metrics between the networks stay format 2.
+
 ## Upgrading from 0.8.x
 
 0.9.0 makes the daily report a one-page brief (ADR-0014): a headline, four numbers, the fleet bar, GPUs by type sorted by money lost, the networks and where to act. One light design that Outlook's dark mode repaints. To keep the 0.8 mail, set `report.layout: wall`. The subject now reads "GPU Time-to-Value daily brief, <day>: N of M GPUs idle"; update any mail rule that matches the old subject. No migration; the metrics between the networks stay format 2.

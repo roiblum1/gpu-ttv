@@ -18,7 +18,6 @@ from ttv.report.config import ReportConfig
 from ttv.report.render import (
     FONT,
     REASON_WORDS,
-    TIMES,
     Rendered,
     card,
     esc,
@@ -40,20 +39,25 @@ PAGE, CARD, RULE = "#f3f4f6", "#ffffff", "#e5e7eb"
 INK, TEXT, MUTED = "#111827", "#374151", "#6b7280"
 BRAND, RED, AMBER, GREEN, WARN_BG = "#1f3a5f", "#b42318", "#b45309", "#067647", "#fef3f2"
 UP, DOWN, SQUARE, DASH = "&#9650;", "&#9660;", "&#9632;", "&mdash;"
-SERVERS_TO_ACT = 3  # at most; one fewer when there are models to review
 MODELS_NAMED = 3
-# The fleet bar: (key, label, color, the composition parts it holds); any other part is not ready.
+# The fleet bar: (composition part, label, color); a part it does not know counts as no data.
 GROUPS = (
-    ("in_use", "In use", "#2f6097", ("in_use",)),
-    ("test", "Non-production", "#8aa1c1", ("test",)),
-    ("empty", "Idle", RED, ("empty",)),
-    ("not_served", "Too little traffic", "#d97706", ("not_served",)),
-    ("not_ready", "Not ready yet", "#bfc5ce", ("other_waste", "repair", "no_data")),
+    ("in_use", "In use", "#2f6097"),
+    ("test", "Non-production", "#8aa1c1"),
+    ("empty", "Idle", RED),
+    ("not_served", "Too little traffic", "#d97706"),
+    ("low_use", "Other workloads", "#eab308"),
+    ("setup", "Being set up", "#7c6fc4"),
+    ("repair", "In repair", "#64748b"),
+    ("no_data", "No data", "#bfc5ce"),
 )
+LEGEND_COLUMNS = 4
 TYPE_COLUMNS = (("", 20), ("In fleet", 12), ("Idle now", 15), ("Too little traffic", 19),
                 ("Non-production", 16), ("Idle cost, 24 h", 18))  # fmt: skip
 NETWORK_COLUMNS = (("", 20), ("GPUs", 12), ("In use", 12), ("Idle now", 18), ("To review", 18),
                    ("Idle cost, 24 h", 20))  # fmt: skip
+SERVER_COLUMNS = (("Server", 22), ("GPU type", 17), ("Network", 14), ("GPUs", 9), ("Empty for", 17),
+                  ("Idle cost so far", 21))  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -225,41 +229,43 @@ def section(inner: str, top: int = 26) -> str:
     return f'<tr><td style="padding:{top}px {SIDE}px 0 {SIDE}px;">{inner}</td></tr>'
 
 
-def head_row(columns: Sequence[tuple[str, int]]) -> str:
+def head_row(columns: Sequence[tuple[str, int]], left: int = 1) -> str:
     """
     A table's column names.
 
     Args:
-        columns (Sequence[tuple[str, int]]): Name and width in percent; the first is left aligned.
+        columns (Sequence[tuple[str, int]]): Name and width in percent.
+        left (int): How many leading columns are left aligned; the rest are right aligned.
 
     Returns:
         str: The `<tr>`.
     """
     look = style(11, MUTED, extra=f"padding:6px 0;border-bottom:1px solid {RULE};")
     cells = "".join(
-        f'<td width="{width}%" align="{"left" if i == 0 else "right"}" style="{look}">'
+        f'<td width="{width}%" align="{"left" if i < left else "right"}" style="{look}">'
         f"{esc(name) if name else '&nbsp;'}</td>"
         for i, (name, width) in enumerate(columns)
     )
     return f"<tr>{cells}</tr>"
 
 
-def body_row(values: Sequence[str], last: bool) -> str:
+def body_row(values: Sequence[str], last: bool, left: int = 1) -> str:
     """
-    A table's line: the first value bold on the left, the rest right aligned.
+    A table's line: the first value bold, the leading `left` values on the left, the rest right.
 
     Args:
         values (Sequence[str]): Cell HTML, already escaped.
         last (bool): No rule under it.
+        left (int): How many leading values are left aligned.
 
     Returns:
         str: The `<tr>`.
     """
     rule = "" if last else f"border-bottom:1px solid {RULE};"
     cells = "".join(
-        f'<td align="{"left" if i == 0 else "right"}" style="'
+        f'<td align="{"left" if i < left else "right"}" style="'
         f"{style(14, INK, weight=600 if i == 0 else 400, extra=f'padding:9px 0;{rule}')}"
-        f'{"" if i == 0 else "white-space:nowrap;"}">{value}</td>'
+        f'{"padding-right:8px;" if i < left else "white-space:nowrap;"}">{value}</td>'
         for i, value in enumerate(values)
     )
     return f"<tr>{cells}</tr>"
@@ -369,12 +375,11 @@ class _Brief:
             dict[str, int]: GPUs per `GROUPS` key.
         """
         out = {key: 0 for key, *_ in GROUPS}
-        where = {part: key for key, _, _, held in GROUPS for part in held}
         for p in self.d.composition:
             if (network is None or p.network == network) and (
                 model is None or card(p.model) == model
             ):
-                out[where.get(p.part, "not_ready")] += p.gpus
+                out[p.part if p.part in out else "no_data"] += p.gpus
         return out
 
     def masthead(self) -> str:
@@ -523,7 +528,7 @@ class _Brief:
 
     def fleet_bar(self) -> str:
         """
-        Where the GPUs are: one stacked bar of five parts, its legend and the parts' meaning.
+        Where the GPUs are: one stacked bar of eight parts, its legend and the parts' meaning.
 
         Returns:
             str: Its row; "" without a fleet.
@@ -535,7 +540,7 @@ class _Brief:
         segments = "".join(
             f'<td width="{w}" height="14" bgcolor="{color}" style="width:{w}px;height:14px;'
             f'background:{color};font-size:0;line-height:0;">&nbsp;</td>'
-            for (_, _, color, _), w in zip(GROUPS, widths, strict=True)
+            for (_, _, color), w in zip(GROUPS, widths, strict=True)
             if w
         )
         bar = (
@@ -543,27 +548,41 @@ class _Brief:
             f'cellspacing="0" border="0" style="border-collapse:collapse;width:{INNER}px;">'
             f"<tr>{segments}</tr></table>"
         )
-        legend = "".join(
-            f'<td width="20%" valign="top" style="padding-right:10px;">'
+        cells = [
+            f'<td width="{100 // LEGEND_COLUMNS}%" valign="top" style="padding:0 10px 10px 0;">'
             f'<div style="{style(12, TEXT)}"><span style="color:{color};font-size:14px;">'
             f"{SQUARE}</span> {esc(name)}</div>"
             f'<div style="{style(12, MUTED)}"><b style="font-size:14px;'
             f'color:{RED if key == "empty" else INK};">{esc(num(totals[key]))}</b> '
             f"{esc(percent(totals[key], self.gpus) or '')}</div></td>"
-            for key, name, color, _ in GROUPS
-        )
-        words = (
-            f"Non-production: on {self.scope.words(self.scope.test_cluster_pattern)} clusters, or "
-            "a model whose namespace or name contains "
-            f"{self.scope.words(self.scope.test_workload_pattern)}. Not ready yet: being "
-            "provisioned or set up, in repair, or no data."
+            for key, name, color in GROUPS
+        ]
+        legend = [
+            f"<tr>{''.join(cells[i : i + LEGEND_COLUMNS])}</tr>"
+            for i in range(0, len(cells), LEGEND_COLUMNS)
+        ]
+        meanings = (
+            ("Non-production", f"on {self.scope.words(self.scope.test_cluster_pattern)} clusters, "
+             "or held by a workload whose namespace or name contains "
+             f"{self.scope.words(self.scope.test_workload_pattern)}, whatever it is doing."),
+            ("Other workloads", "running a workload that is not vLLM, such as an ML job or a "
+             "notebook."),
+            ("Being set up", "not in a cluster yet, node or GPU drivers not ready, a model or job "
+             "still starting, or broken hardware not yet in repair."),
+            ("In repair", "in maintenance, or excluded from the count."),
+            ("No data", "no verdict yet: the model has run less than 24 hours, or a source is "
+             "stale or unreachable."),
+        )  # fmt: skip
+        look = style(11, MUTED, extra="line-height:16px;padding-top:3px;")
+        lines = "".join(
+            f'<div style="{look}"><b style="color:{TEXT};">{esc(name)}:</b> {esc(meaning)}</div>'
+            for name, meaning in meanings
         )
         return section(
             label(f"Where the {num(self.gpus)} GPUs are")
             + bar
-            + table([f"<tr>{legend}</tr>"], "margin-top:12px;")
-            + f'<div style="{style(11, MUTED, extra="line-height:16px;padding-top:8px;")}">'
-            f"{esc(words)}</div>"
+            + table(legend, "margin-top:12px;")
+            + f'<div style="padding-top:4px;">{lines}</div>'
         )
 
     def type_rows(self) -> list[TypeRow]:
@@ -639,7 +658,7 @@ class _Brief:
 
     def age(self, w: TopWaste) -> str:
         """
-        How long a server has been empty, e.g. `4 days`, `at least 30 hours`.
+        How long a server has been empty, e.g. `4 days`; `≥ 30 hours` when empty at first sight.
 
         Args:
             w (TopWaste): The server.
@@ -652,24 +671,40 @@ class _Brief:
             return "under an hour"
         span = (plural(max(round(hours), 1), "hour") if hours < 48
                 else f"{num(round(hours / 24, 1))} days")  # fmt: skip
-        return ("at least " if w.since_lower_bound else "") + span
+        return ("≥ " if w.since_lower_bound else "") + span
+
+    def idle_table(self) -> str:
+        """
+        Every idle server, most money lost first: priced by AWS price, then unpriced by GPU-hours.
+
+        Returns:
+            str: The table; its costs count from when each server became empty.
+        """
+        servers = sorted(self.d.top_waste, key=lambda w: (w.usd is None, -(w.usd or 0.0),
+                                                          -w.gpu_hours, w.server))  # fmt: skip
+        lines = [head_row(SERVER_COLUMNS, left=3)]
+        for i, w in enumerate(servers):
+            cost = (f'<span style="color:{MUTED};">not priced</span>' if w.usd is None
+                    else esc(usd_short(w.usd, w.since_lower_bound)))  # fmt: skip
+            lines.append(body_row([esc(w.server), esc(card(w.model)), esc(w.network),
+                                   esc(num(w.gpus)), esc(self.age(w)), cost],
+                                  last=i == len(servers) - 1, left=3))  # fmt: skip
+        return table(lines)
 
     def actions(self) -> str:
         """
-        Where to act: the costliest empty servers, then the models to review.
+        Where to act: every idle server, costliest first, then the models to review.
 
         Returns:
             str: Its row.
         """
-        items: list[tuple[str, str, str, str]] = []
-        take = SERVERS_TO_ACT - 1 if self.reviews else SERVERS_TO_ACT
-        for w in self.d.top_waste[:take]:
-            sub = f"{w.gpus}{TIMES} {card(w.model)}, {w.network} · empty for {self.age(w)}"
-            if w.usd is None:
-                value, unit = f"{num(w.gpu_hours)} GPU-h", "not priced"
-            else:
-                value, unit = usd_short(w.usd, False), "so far"
-            items.append((f"Reassign or release <b>{esc(w.server)}</b>", esc(sub), value, unit))
+        items: list[tuple[str, str, str, str, str]] = []  # title, sub, value, unit, table
+        if self.d.top_waste:
+            servers = len(self.d.top_waste)
+            gpus = sum(w.gpus for w in self.d.top_waste)
+            sub = "Costliest first. Each cost counts from when the server became empty."
+            items.append((esc(f"Reassign or release {plural(servers, 'idle server')}"), esc(sub),
+                          plural(gpus, "GPU"), "idle now", self.idle_table()))  # fmt: skip
         if self.reviews:
             names = [f"<b>{esc(r.name)}</b>" for r in self.reviews[:MODELS_NAMED]]
             if len(self.reviews) > MODELS_NAMED:
@@ -679,17 +714,16 @@ class _Brief:
             sub = (f"{plural(len(self.reviews), 'model')} · {' or '.join(words)} "
                    "in the last 24 hours")  # fmt: skip
             items.append((f"Review {and_list(names)}", esc(sub),
-                          plural(self.review_gpus, "GPU"), "to review"))  # fmt: skip
+                          plural(self.review_gpus, "GPU"), "to review", ""))  # fmt: skip
         if not items:
             nothing = ("Nothing to act on: no server is empty and no model is short of traffic."
                        if self.known else "No data.")  # fmt: skip
             return section(label("Where to act") + f'<div style="{style(14, TEXT)}">'
                            f"{esc(nothing)}</div>")  # fmt: skip
         rows = []
-        for i, (title, sub, value, unit) in enumerate(items, start=1):
-            edge = f"border-top:1px solid {RULE};" + (
-                f"border-bottom:1px solid {RULE};" if i == len(items) else ""
-            )
+        for i, (title, sub, value, unit, below) in enumerate(items, start=1):
+            bottom = f"border-bottom:1px solid {RULE};" if i == len(items) else ""
+            edge = f"border-top:1px solid {RULE};" + ("" if below else bottom)
             number = style(14, BRAND, weight=600, extra=f"padding:10px 0;{edge}")
             words = style(14, INK, extra=f"line-height:20px;padding:10px 0;{edge}")
             amount = style(14, INK, weight=600)
@@ -701,6 +735,10 @@ class _Brief:
                 f'white-space:nowrap;"><div style="{amount}">{esc(value)}</div>'
                 f'<div style="{style(12, MUTED)}">{esc(unit)}</div></td></tr>'
             )
+            if below:
+                rows.append(f'<tr><td style="{bottom}">&nbsp;</td>'
+                            f'<td colspan="2" style="padding:0 0 12px 0;{bottom}">{below}</td>'
+                            "</tr>")  # fmt: skip
         return section(label("Where to act") + table(rows))
 
     def footer(self) -> str:
@@ -725,8 +763,9 @@ class _Brief:
                 scan += f", {plural(h.failed_sources, 'failed source')}"
         text = (
             f"Costs are what the same GPUs would cost on {prices}: a comparison, not our bill. "
-            "≥ marks a lower bound where a GPU model has no AWS price. Measured by the gpu-ttv "
-            f"platform from DCGM, Kubernetes and server-scan; {scan}."
+            "≥ marks a lower bound: a GPU model with no AWS price, or a server already empty "
+            f"when first seen. Measured by the gpu-ttv platform from DCGM, Kubernetes and "
+            f"server-scan; {scan}."
         )
         link = ""
         if self.c.grafana_url:

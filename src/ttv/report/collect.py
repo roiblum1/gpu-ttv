@@ -28,19 +28,18 @@ WHERE ended_at IS NULL AND cluster ~* %(cf)s
 GROUP BY 1
 """
 
-# Where the fleet's GPUs are now, by network and GPU model; a server's open buckets sum to its
-# GPUs, so the parts sum to the fleet. First match wins: empty and not_served (the waste) before
-# test (on a test cluster or held by a test-named workload), so "nothing running" equals "Unused
-# today" (ADR-0014).
+# Where the fleet's GPUs are now, by network and model; the parts sum to the fleet. Test first:
+# on a test cluster or held by a test-named workload is test whatever its category, and the idle
+# and under-used queries below leave test out, so "Idle" still equals "Idle now" (ADR-0014).
 COMPOSITION: LiteralString = """
 SELECT coalesce(ttv_network(i.cluster, i.asset_id), 'Unknown') AS network,
        coalesce(ga.canonical, i.gpu_model, 'Unknown model') AS model,
-       CASE WHEN i.category = 'IDLE' AND i.stage = 'EMPTY' THEN 'empty'
+       CASE WHEN i.cluster ~* %(tc)s OR coalesce(i.holder_ref, '') ~* %(tw)s THEN 'test'
+            WHEN i.category = 'IDLE' AND i.stage = 'EMPTY' THEN 'empty'
             WHEN i.category = 'IDLE' AND i.reason_code = ANY(%(reasons)s) THEN 'not_served'
-            WHEN i.category IN ('PRODUCTIVE', 'IDLE')
-                 AND (i.cluster ~* %(tc)s OR coalesce(i.holder_ref, '') ~* %(tw)s) THEN 'test'
+            WHEN i.category = 'IDLE' AND i.reason_code = 'LOW_GPU_UTILIZATION' THEN 'low_use'
             WHEN i.category = 'PRODUCTIVE' THEN 'in_use'
-            WHEN i.category = 'IDLE' THEN 'other_waste'
+            WHEN i.category = 'IDLE' THEN 'setup'
             WHEN i.category = 'NOT_CHARGED' THEN 'repair'
             ELSE 'no_data' END AS part,
        sum(i.gpus) AS gpus
@@ -60,6 +59,7 @@ SELECT CASE WHEN EXISTS (
            AND finished_at <= %(now)s - interval '24 hours')
        THEN (SELECT coalesce(sum(gpus), 0) FROM capacity_intervals
              WHERE category = 'IDLE' AND stage = 'EMPTY' AND cluster ~* %(cf)s
+               AND cluster !~* %(tc)s AND coalesce(holder_ref, '') !~* %(tw)s
                AND started_at <= %(now)s - interval '24 hours'
                AND coalesce(ended_at, %(now)s) > %(now)s - interval '24 hours')
        END AS gpus
@@ -91,6 +91,7 @@ srv AS (
   LEFT JOIN pricing_rates r ON r.snapshot_id = (SELECT snapshot_id FROM snap)
         AND r.gpu_model = ga.canonical
   WHERE i.category = 'IDLE' AND i.stage = 'EMPTY' AND i.cluster ~* %(cf)s
+    AND i.cluster !~* %(tc)s AND coalesce(i.holder_ref, '') !~* %(tw)s
     AND i.started_at <= %(now)s
     AND coalesce(i.ended_at, %(now)s) >= %(now)s - interval '24 hours'
   GROUP BY i.asset_id, i.cluster
@@ -155,6 +156,7 @@ SELECT coalesce(ttv_network(i.cluster, i.asset_id), 'Unknown') AS network,
 FROM capacity_intervals i
 LEFT JOIN gpu_model_aliases ga ON ga.raw_model = i.gpu_model
 WHERE i.ended_at IS NULL AND i.reason_code = ANY(%(reasons)s) AND i.cluster ~* %(cf)s
+  AND i.cluster !~* %(tc)s AND coalesce(i.holder_ref, '') !~* %(tw)s
 GROUP BY 1, 2, 4
 ORDER BY 1, 5 DESC, 2
 """
@@ -187,7 +189,7 @@ ORDER BY id DESC
 LIMIT 1
 """
 
-# Still-idle empty servers by what their idle time since entering the stage is worth.
+# Every still-idle empty server, by what its idle time since entering the stage is worth.
 TOP_WASTE: LiteralString = """
 WITH
 snap AS (
@@ -214,13 +216,13 @@ srv AS (
   LEFT JOIN pricing_rates r ON r.snapshot_id = (SELECT snapshot_id FROM snap)
         AND r.gpu_model = ga.canonical
   WHERE i.ended_at IS NULL AND i.category = 'IDLE' AND i.stage = 'EMPTY' AND i.cluster ~* %(cf)s
+    AND i.cluster !~* %(tc)s AND coalesce(i.holder_ref, '') !~* %(tw)s
   GROUP BY i.asset_id, a.name, i.cluster
 )
 SELECT server, network, model, gpus, since, since_lower_bound, gpu_hours,
        gpu_hours * price AS usd, price IS NULL AS unpriced
 FROM srv
 ORDER BY coalesce(gpu_hours * price, 0) DESC, gpu_hours DESC, server
-LIMIT 5
 """
 
 PRICE_LIST: LiteralString = """
@@ -261,7 +263,7 @@ class Part:
     Attributes:
         network (str): Network.
         model (str): GPU model (canonical, else raw, else `Unknown model`).
-        part (str): in_use, test, empty, not_served, other_waste, repair or no_data.
+        part (str): test, empty, not_served, low_use, in_use, setup, repair or no_data.
         gpus (int): GPUs.
     """
 
@@ -474,7 +476,7 @@ class ReportData:
         stuck (tuple[Stuck, ...]): Servers waiting or without fresh data.
         power (tuple[Power, ...]): Power at the latest reading.
         health (Health | None): The last finished scan; None before the first.
-        top_waste (tuple[TopWaste, ...]): At most five servers.
+        top_waste (tuple[TopWaste, ...]): Every idle empty server, costliest first.
         price_list (PriceList | None): None when no snapshot is imported.
     """
 

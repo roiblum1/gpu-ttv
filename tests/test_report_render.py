@@ -156,8 +156,11 @@ def test_unpriced_costs_are_lower_bounds() -> None:
     text = render(sample(), config()).text
     assert "2 servers of 8\u00d7 B300 288GB — 312 GPU-h, no AWS price" in text
     assert "3 servers · 7.5% of the network · 504 GPU-h, ≥ $6,144 in the last 24 h" in text
-    assert "gpu-b300-002 · 8 GPUs B300 288GB · network2" in text
-    assert "no AWS price · 240 GPU-h" in text and "empty since before Sun 6 Dec, 14:00" in text
+    assert "gpu-b200-013 ·" in text and "gpu-h200-004" not in text  # the wall keeps its top five
+    unpriced = render(sample(top_waste=sample().top_waste[-2:]), config()).text
+    assert "gpu-b300-002 · 8 GPUs B300 288GB · network2" in unpriced
+    assert "no AWS price · 240 GPU-h" in unpriced
+    assert "empty since before Sun 6 Dec, 14:00" in unpriced
     assert N2 in text
 
 

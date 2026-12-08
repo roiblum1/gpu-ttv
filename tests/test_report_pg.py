@@ -355,7 +355,7 @@ def test_where_the_gpus_are_sums_to_the_fleet(data: ReportData) -> None:
     assert data.composition == (
         Part(N1, b200, "empty", 8), Part(N1, h100, "in_use", 8), Part(N1, h100, "not_served", 8),
         Part(N1, h100, "test", 8), Part(N1, h200, "empty", 8),
-        Part(N2, b300, "empty", 8), Part(N2, h200, "other_waste", 8),
+        Part(N2, b300, "empty", 8), Part(N2, h200, "setup", 8),
     )  # fmt: skip
     for fleet in data.fleet:
         assert sum(p.gpus for p in data.composition if p.network == fleet.network) == fleet.gpus
@@ -437,6 +437,54 @@ def test_power_health_leaderboard_and_price_list(
     assert data.price_list is not None and data.price_list.region == "us-east-1"
 
 
+def test_test_comes_first_and_every_idle_server_is_listed(ledger: tuple[Conn, datetime]) -> None:
+    """
+    The user: test GPUs are test whatever they do, never idle or to review; all idle servers.
+
+    gpu-t1 is empty on the prep cluster and gpu-t2 holds a lab model with low use: both test.
+    gpu-t3 is an ML job barely using its GPUs, gpu-t4 in maintenance, gpu-t5..t7 empty H200s.
+    """
+    conn, now = ledger
+    extra = [("t1", H200), ("t2", H100), ("t3", H100), ("t4", B200), ("t5", H200), ("t6", H200),
+             ("t7", H200)]  # fmt: skip
+    try:
+        for name, model in extra:
+            conn.execute(
+                "INSERT INTO assets (asset_id, vendor, serial, name, gpu_model, gpu_count,"
+                " first_observed_at, last_observed_at) VALUES (%s, 'dell', %s, %s, %s, 8, %s, %s)",
+                (f"dell:{name}", name, f"gpu-{name}", model, now - 200 * H, now - 5 * M),
+            )
+        _interval(conn, "dell:t1", "IDLE", "NO_WORKLOAD", 8, now - 40 * H, cluster=PREP,
+                  stage="EMPTY", entered=now - 40 * H, model=H200)  # fmt: skip
+        _interval(conn, "dell:t2", "IDLE", "LOW_USE", 4, now - 30 * H, cluster=LLM,
+                  stage="SERVING", entered=now - 30 * H, holder="llm-lab/LLMInferenceService/qwen",
+                  model=H100)  # fmt: skip
+        _interval(conn, "dell:t3", "IDLE", "LOW_GPU_UTILIZATION", 8, now - 9 * H, cluster=LLM,
+                  stage="MACHINE_LEARNING", entered=now - 9 * H, holder="research/Job/train",
+                  model=H100)  # fmt: skip
+        _interval(conn, "dell:t4", "NOT_CHARGED", "MAINTENANCE", 8, now - 9 * H, cluster=LLM,
+                  model=B200)  # fmt: skip
+        for name, hours in (("t5", 10), ("t6", 20), ("t7", 30)):
+            _interval(conn, f"dell:{name}", "IDLE", "NO_WORKLOAD", 8, now - hours * H,
+                      cluster=LLM, stage="EMPTY", entered=now - hours * H, model=H200)  # fmt: skip
+        with psycopg.connect(DSN or "", autocommit=True) as fresh:
+            got = collect(fresh, SCOPE, now)
+    finally:
+        conn.execute("DELETE FROM capacity_intervals WHERE asset_id LIKE 'dell:t%'")
+        conn.execute("DELETE FROM assets WHERE asset_id LIKE 'dell:t%'")
+    b200, h100, h200 = (CANONICAL[m][0] for m in (B200, H100, H200))
+    parts = {Part(N1, h200, "test", 8), Part(N1, h100, "test", 12), Part(N1, h100, "low_use", 8),
+             Part(N1, b200, "repair", 8), Part(N1, h200, "empty", 32)}  # fmt: skip
+    assert parts <= set(got.composition)
+    assert [(t.server, t.usd and round(t.usd)) for t in got.top_waste] == [
+        ("gpu-a1", 3840), ("gpu-t7", 2400), ("gpu-a2", 1920), ("gpu-t6", 1600), ("gpu-t5", 800),
+        ("gpu-a4", None),
+    ]  # fmt: skip
+    assert sum(g.total_gpus for g in got.unused if g.still_idle) == 48  # 24 + t5..t7, not t1
+    assert got.idle_day_ago == 24  # gpu-a1, gpu-a3 and gpu-t7; not gpu-t1 on the prep cluster
+    assert "llm-lab/LLMInferenceService/qwen" not in {u.workload for u in got.under_used}
+
+
 @pytest.fixture
 def restore_logging() -> Iterator[None]:
     """`ttv-report` configures logging for the process; put it back afterwards."""
@@ -488,7 +536,9 @@ def test_dry_run_prints_the_brief_and_sends_nothing(
         "H200 141GB 16 8 50% — — $1.9K", "B200 180GB 8 8 100% — — $1.5K",
         "H100 80GB 24 0 8 8 $720", "B300 288GB 8 8 100% — — not priced",
     ]  # fmt: skip
-    assert "3 Review chat and contracts" in text
+    assert "1 Reassign or release 3 idle servers" in text and "2 Review chat and contracts" in text
+    i = text.index("Server GPU type Network GPUs Empty for Idle cost so far")
+    assert [ln.split()[0] for ln in text[i + 1 : i + 4]] == ["gpu-a1", "gpu-a2", "gpu-a4"]
     events = [json.loads(line) for line in err.splitlines()]
     assert events[0]["event"] == "report.rendered" and events[0]["layout"] == "brief"
 

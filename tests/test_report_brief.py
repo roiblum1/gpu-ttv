@@ -7,7 +7,7 @@ from dataclasses import replace
 
 import pytest
 
-from report_sample import B300, H100, N1, N2, NOW, H, config, sample
+from report_sample import B300, H100, MIN, N1, N2, NOW, H, config, sample
 from ttv.report.brief import WIDTH, render_brief, usd_short
 from ttv.report.collect import Part, UnusedGroup
 from ttv.report.render import html_to_text
@@ -74,18 +74,34 @@ def test_idle_now_against_a_day_ago(before: int | None, expected: str) -> None:
     assert text[text.index("IDLE NOW") + 2] == expected
 
 
-def test_where_the_gpus_are_has_five_parts_that_sum_to_the_fleet() -> None:
+def test_where_the_gpus_are_has_eight_parts_that_sum_to_the_fleet() -> None:
+    """The user: "Not ready yet" was unclear, so set up, repair and no data are each named."""
     text = lines()
     assert "WHERE THE 832 GPUS ARE" in text
     pairs = [("In use", "652 78%"), ("Non-production", "20 2.4%"), ("Idle", "68 8.2%"),
-             ("Too little traffic", "14 1.7%"), ("Not ready yet", "78 9.4%")]  # fmt: skip
+             ("Too little traffic", "14 1.7%"), ("Other workloads", "8 1%"),
+             ("Being set up", "38 4.6%"), ("In repair", "8 1%"),
+             ("No data", "24 2.9%")]  # fmt: skip
     for name, value in pairs:
         assert text[text.index(f"■ {name}") + 1] == value, name
-    assert 652 + 20 + 68 + 14 + 78 == 832
-    assert (
-        "Non-production: on prep/test clusters, or a model whose namespace or name contains "
-        "lab/test. Not ready yet: being provisioned or set up, in repair, or no data." in text
-    )
+    assert 652 + 20 + 68 + 14 + 8 + 38 + 8 + 24 == 832
+    i = text.index("■ No data") + 2
+    assert text[i : i + 5] == [  # the user: each meaning on its own line, to make it readable
+        "Non-production: on prep/test clusters, or held by a workload whose namespace or name "
+        "contains lab/test, whatever it is doing.",
+        "Other workloads: running a workload that is not vLLM, such as an ML job or a notebook.",
+        "Being set up: not in a cluster yet, node or GPU drivers not ready, a model or job still "
+        "starting, or broken hardware not yet in repair.",
+        "In repair: in maintenance, or excluded from the count.",
+        "No data: no verdict yet: the model has run less than 24 hours, or a source is stale or "
+        "unreachable.",
+    ]
+
+
+def test_a_part_the_brief_does_not_know_counts_as_no_data() -> None:
+    data = sample(composition=(Part(N1, H100, "in_use", 8), Part(N1, H100, "someday", 8)))
+    text = render_brief(data, config()).text.splitlines()
+    assert text[text.index("■ No data") + 1] == "8 1%"  # a share of the 832-GPU fleet
 
 
 def test_gpu_types_come_most_money_lost_first_with_cost_in_the_last_column() -> None:
@@ -131,30 +147,51 @@ def test_networks_keep_their_order_with_cost_last() -> None:
     assert "BY NETWORK" not in render_brief(alone, config()).text  # one network: no table
 
 
-def test_where_to_act_names_the_costliest_servers_then_the_models_to_review() -> None:
+def test_where_to_act_lists_every_idle_server_then_the_models_to_review() -> None:
+    """The user: every idle server, most money lost first; "≥" when it was empty at first sight."""
     text = lines()
     i = text.index("WHERE TO ACT")
-    assert text[i + 1 : i + 13] == [
-        "1 Reassign or release gpu-h200-017",
-        "8\u00d7 H200 141GB, network1 · empty for 4 days",
-        "$24.6K",
-        "so far",
-        "2 Reassign or release gpu-b300-002",
-        "8\u00d7 B300 288GB, network2 · empty for at least 30 hours",
-        "240 GPU-h",
-        "not priced",
-        "3 Review embed, nllb and contracts",
+    assert text[i + 1 : i + 19] == [
+        "1 Reassign or release 9 idle servers",
+        "Costliest first. Each cost counts from when the server became empty.",
+        "68 GPUs",
+        "idle now",
+        "Server GPU type Network GPUs Empty for Idle cost so far",
+        "gpu-h200-017 H200 141GB network1 8 4 days $24.6K",
+        "gpu-h200-021 H200 141GB network1 8 2.5 days $15.4K",
+        "gpu-b200-006 B200 180GB network1 8 40 hours $11.2K",
+        "gpu-h200-108 H200 141GB network2 8 ≥ 36 hours ≥ $9.2K",
+        "gpu-b200-013 B200 180GB network1 8 30 hours $8.4K",
+        "gpu-h200-004 H200 141GB network1 8 26 hours $6.7K",
+        "gpu-h100-031 H100 80GB network1 4 18 hours $1.4K",
+        "gpu-b300-002 B300 288GB network2 8 ≥ 30 hours not priced",
+        "gpu-b300-009 B300 288GB network2 8 15 hours not priced",
+        "2 Review embed, nllb and contracts",
         "3 models · barely used or no requests in the last 24 hours",
         "14 GPUs",
         "to review",
     ]
+    assert text[i + 19].startswith("Costs are what") and (
+        "≥ marks a lower bound: a GPU model with no AWS price, or a server already empty when "
+        "first seen." in text[i + 19]
+    )
 
 
-def test_without_models_to_review_a_third_server_is_named() -> None:
+def test_idle_servers_sort_by_money_whatever_order_they_come_in() -> None:
+    """Priced first by AWS price, then unpriced by GPU-hours: unknown money is never zero."""
     top = sample().top_waste
-    third = replace(top[0], server="gpu-h100-009", gpus=4, model=H100, usd=900.0)
-    text = render_brief(sample(under_used=(), top_waste=(*top, third)), config()).text
-    assert "3 Reassign or release gpu-h100-009" in text and "Review" not in text
+    shuffled = (top[8], top[3], top[0], top[7], top[5], top[1], top[6], top[4], top[2])
+    text = render_brief(sample(top_waste=shuffled, under_used=()), config()).text.splitlines()
+    i = text.index("Server GPU type Network GPUs Empty for Idle cost so far")
+    assert [ln.split()[0] for ln in text[i + 1 : i + 10]] == [w.server for w in top]
+    assert "2 Review" not in "\n".join(text)  # no model to review: the servers are the only item
+
+
+def test_one_idle_server_and_hours_under_one() -> None:
+    w = replace(sample().top_waste[0], since=NOW - 20 * MIN, gpu_hours=2.7, usd=86.4)
+    text = render_brief(sample(top_waste=(w,)), config()).text
+    assert "1 Reassign or release 1 idle server" in text
+    assert "gpu-h200-017 H200 141GB network1 8 under an hour $86" in text
 
 
 def test_unknown_is_never_zero() -> None:
@@ -204,6 +241,6 @@ def test_colors_survive_a_dark_mode_repaint() -> None:
     html = render_brief(sample(), config()).html
     fills = set(re.findall(r'bgcolor="(#[0-9a-f]{6})"', html))
     assert fills <= {"#f3f4f6", "#ffffff", "#1f3a5f", "#2f6097", "#8aa1c1", "#b42318",
-                     "#d97706", "#bfc5ce", "#fef3f2"}  # fmt: skip
+                     "#d97706", "#eab308", "#7c6fc4", "#64748b", "#bfc5ce", "#fef3f2"}  # fmt: skip
     texts = set(re.findall(r"(?<![-\w])color:(#[0-9a-f]{6})", html))
     assert "#9ca3af" not in texts and "#ffffff" not in texts

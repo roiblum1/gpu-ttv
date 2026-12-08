@@ -137,6 +137,7 @@ PARTS = (
     ("repair", "In repair"),
     ("no_data", "No data"),
 )
+MERGED = {"setup": "other_waste", "low_use": "other_waste"}  # the brief's parts the wall merges
 
 
 @dataclass(frozen=True)
@@ -721,7 +722,8 @@ class _Report:
         totals = {key: 0 for key, _ in PARTS}
         for p in self.d.composition:
             if network is None or p.network == network:
-                totals[p.part if p.part in totals else "no_data"] += p.gpus
+                part = MERGED.get(p.part, p.part)
+                totals[part if part in totals else "no_data"] += p.gpus
         return [(key, label, totals[key]) for key, label in PARTS if totals[key]]
 
     def when(self, at: datetime) -> str:
@@ -1242,7 +1244,7 @@ class _Report:
         Returns:
             str: Its row.
         """
-        t, top = self.t, self.d.top_waste
+        t, top = self.t, self.d.top_waste[:5]
         rows = [
             f'<tr><td colspan="3" style="{FONT}padding:16px 16px 12px 16px;'
             f'border-bottom:1px solid {t.border};">'
