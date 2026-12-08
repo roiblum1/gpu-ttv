@@ -2,7 +2,7 @@
 
 - **Status:** accepted 2026-12-07 by the user.
 - **Context:** the user built a prototype in the air-gapped network (a script and a CronJob, `ttv-daily-report`) and asked for it in the project, from a written spec; the prototype's code could not be brought out, so this is built from the spec alone and its numbers follow the spec's SQL. While reviewing a preview the user asked for three changes, recorded below.
-- **Code:** `src/ttv/report/` (`config.py`, `collect.py`, `render.py`, `mail.py`, `cli.py`; the `ttv-report` command), `deploy/helm/gpu-ttv/templates/report.yaml`, `deploy/helm/gpu-ttv/templates/_helpers.tpl` (`gpu-ttv.reportFile`, checks), `values.yaml` (`report`). Tests: `tests/test_report_render.py`, `tests/test_report_mail.py`, `tests/test_report_pg.py`, `tests/test_helm_charts.py`.
+- **Code:** `src/ttv/report/` (`config.py`, `collect.py`, `render.py` (the wall), `brief.py` (the brief), `mail.py`, `cli.py`; the `ttv-report` command), `deploy/helm/gpu-ttv/templates/report.yaml`, `deploy/helm/gpu-ttv/templates/_helpers.tpl` (`gpu-ttv.reportFile`, checks), `values.yaml` (`report`). Tests: `tests/test_report_render.py`, `tests/test_report_brief.py`, `tests/test_report_mail.py`, `tests/test_report_pg.py`, `tests/test_helm_charts.py`.
 
 ## Decision
 
@@ -30,3 +30,27 @@
 - The CronJob's pod needs egress to Postgres and the mail API when `networkPolicy.enabled` restricts it (`report.egress`).
 - The prototype CronJob must be deleted at cutover, or managers get two mails.
 - **Evidence.** `fixture-tested`: the numbers on a synthetic ledger in Postgres, the HTML and text, the mail request against a fake API, the chart. Not yet seen: a real send through the mail API and the mail in Outlook (the spec's acceptance criteria 2 and 3).
+
+## Amendment 2026-12-08: the one-page brief
+
+- **Status:** accepted 2026-12-08 by the user, after three pictures of a proposal and a light and dark preview ("Okay like it", then "yes lets implement").
+- **Why** (the user): "a one shot slide that will be presented to the CEO", "short and precise", "purely professional", with the same information as the wall in a less packed frame.
+- **Setting.** `layout` (`report.layout`): `brief`, the default, or `wall`, the layout above, which keeps `theme`.
+- **The brief**, 680 px, top to bottom:
+  - A headline sentence: the share of GPUs idle with nothing running, and the idle time's cost in the last 24 hours.
+  - Four numbers: GPUs in scope; idle now, with the change from 24 hours earlier; idle cost in the last 24 hours; models to review.
+  - The fleet bar in five parts: in use, non-production (`test`), idle (`empty`), too little traffic (`not_served`), not ready yet (other idle, repair, no data).
+  - By GPU type: in fleet, idle now, too little traffic, non-production, idle cost.
+  - By network, in the configured order, only with two networks or more.
+  - Where to act: the two costliest empty servers and the models to review, or three servers when no model is to review.
+  - Where the money comes from, the last scan, and the dashboards link.
+- **GPU types sort by money lost** (the user: "the more come first"). A type with idle time but no AWS price comes after every priced type, ordered by idle GPU-hours: its money is unknown, not zero. Types with no idle time come last. The cost column is the last column (the user: "the least interesting").
+- **The 24-hour cost counts servers back in use now.** The user asked about a B300 idle for 8 hours that gets a model before the mail is sent. Its 64 GPU-hours count in the day's cost but not in "idle now", so the headline and the cost KPI say "incl. N servers back in use now".
+- **"vs yesterday"** compares with the empty idle GPUs 24 hours earlier: the intervals open at that moment. It reads "no comparison yet" until an engine scan had finished by then, since an empty ledger would read as zero.
+- **Composition by GPU model.** The fleet's parts now carry the model (`Part.model`) for "By GPU type".
+- **Dark mode: one light design that each client repaints.** A mail can carry its own dark colors only through a `prefers-color-scheme` rule in a style block. The spec rules style blocks out, and Outlook on Windows does not apply that rule anyway. Outlook on Windows repaints every color in dark mode, dark ones too, so the wall's dark theme can come out light or mixed. The brief's colors are picked to survive the repaint:
+  - mid-tone blue, red and amber;
+  - a darker gray for "not ready yet";
+  - no near-white text;
+  - no text on a colored fill.
+- **Evidence.** `fixture-tested`: the numbers on the synthetic ledger and the HTML and text. The dark-mode look was checked only in a simulated repaint; the mail has not yet been seen in Outlook with dark mode on and off.

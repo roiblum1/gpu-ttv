@@ -304,6 +304,7 @@ def _seed(conn: Conn, now: datetime) -> None:
             (at, cluster, H100, gpus, watts),
         )
     for kind, finished, coverage in (
+        ("engine", now - 30 * H, {}),
         ("engine", now - 70 * M, {}),
         ("engine", now - 3 * M, {"cluster_sources_failed": 1, "imported_assets": 40}),
         ("pricing", now - 1 * M, {}),
@@ -350,10 +351,11 @@ def test_the_fleet_is_only_the_clusters_in_scope(data: ReportData) -> None:
 
 
 def test_where_the_gpus_are_sums_to_the_fleet(data: ReportData) -> None:
+    b200, h100, h200, b300 = (CANONICAL[m][0] for m in (B200, H100, H200, B300))
     assert data.composition == (
-        Part(N1, "empty", 16), Part(N1, "in_use", 8), Part(N1, "not_served", 8),
-        Part(N1, "test", 8),
-        Part(N2, "empty", 8), Part(N2, "other_waste", 8),
+        Part(N1, b200, "empty", 8), Part(N1, h100, "in_use", 8), Part(N1, h100, "not_served", 8),
+        Part(N1, h100, "test", 8), Part(N1, h200, "empty", 8),
+        Part(N2, b300, "empty", 8), Part(N2, h200, "other_waste", 8),
     )  # fmt: skip
     for fleet in data.fleet:
         assert sum(p.gpus for p in data.composition if p.network == fleet.network) == fleet.gpus
@@ -386,6 +388,16 @@ def test_unused_today_equals_the_open_empty_intervals(
         " AND category = 'IDLE' AND stage = 'EMPTY' AND cluster ~* 'llm|bpod'"
     ).fetchall()
     assert sum(g.total_gpus for g in data.unused if g.still_idle) == row["n"] == 24
+
+
+def test_idle_a_day_ago_is_unknown_before_the_ledger_had_data(
+    ledger: tuple[Conn, datetime], data: ReportData
+) -> None:
+    """gpu-a1 and gpu-a3 were empty 24 hours ago; 7 hours earlier no scan had finished yet."""
+    _, now = ledger
+    assert data.idle_day_ago == 16
+    with psycopg.connect(DSN or "", autocommit=True) as fresh:
+        assert collect(fresh, SCOPE, now - 7 * H).idle_day_ago is None
 
 
 def test_test_clusters_models_under_used_and_waiting(data: ReportData) -> None:
@@ -434,12 +446,14 @@ def restore_logging() -> Iterator[None]:
     structlog.reset_defaults()
 
 
-def _settings(tmp_path: Path, *, mail: bool) -> Path:
+def _settings(tmp_path: Path, *, mail: bool, layout: str | None = None) -> Path:
     raw: dict[str, Any] = {
         "networks": [N1, N2],
         "scope": {"cluster_pattern": "llm|bpod", "test_cluster_pattern": "prep|test",
                   "test_workload_pattern": "lab|test"},
     }  # fmt: skip
+    if layout:
+        raw["layout"] = layout
     if mail:
         key = tmp_path / "api-key"
         key.write_text("synthetic-mail-key-never-log-me\n")
@@ -456,11 +470,36 @@ def _settings(tmp_path: Path, *, mail: bool) -> Path:
 
 
 @pytest.mark.usefixtures("ledger", "restore_logging")
-def test_dry_run_prints_the_report_and_sends_nothing(
+def test_dry_run_prints_the_brief_and_sends_nothing(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(cli, "send", lambda *_a, **_k: pytest.fail("a dry run must not send"))
     args = ["--dry-run", "--format", "text", "--config", str(_settings(tmp_path, mail=False))]
+    assert cli.main([*args, "--database-url", DSN or ""]) == 0
+    out, err = capsys.readouterr()
+    text = out.splitlines()
+    assert (
+        "43% of our GPUs are idle with nothing running. Idle time cost at least $4.2K in the last "
+        "24 hours, at AWS prices." in text
+    )
+    assert "▲ 8 vs yesterday" in text  # 24 idle now, 16 a day ago
+    i = text.index("BY GPU TYPE")
+    assert text[i + 2 : i + 6] == [
+        "H200 141GB 16 8 50% — — $1.9K", "B200 180GB 8 8 100% — — $1.5K",
+        "H100 80GB 24 0 8 8 $720", "B300 288GB 8 8 100% — — not priced",
+    ]  # fmt: skip
+    assert "3 Review chat and contracts" in text
+    events = [json.loads(line) for line in err.splitlines()]
+    assert events[0]["event"] == "report.rendered" and events[0]["layout"] == "brief"
+
+
+@pytest.mark.usefixtures("ledger", "restore_logging")
+def test_dry_run_prints_the_wall_and_sends_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cli, "send", lambda *_a, **_k: pytest.fail("a dry run must not send"))
+    settings = _settings(tmp_path, mail=False, layout="wall")
+    args = ["--dry-run", "--format", "text", "--config", str(settings)]
     assert cli.main([*args, "--database-url", DSN or ""]) == 0
     out, err = capsys.readouterr()
     assert "16 GPUs with nothing running clearly unused" in out
@@ -491,7 +530,7 @@ def test_a_send_logs_sent_ok_and_never_the_key(
     assert (line["result"], line["accepted"], line["rejected"], line["recipients"]) == (
         "SENT-OK", 1, 0, 1,
     )  # fmt: skip
-    assert len(sent) == 1 and sent[0].endswith("24 of 56 GPUs unused")
+    assert len(sent) == 1 and sent[0].endswith("24 of 56 GPUs idle")
 
 
 @pytest.mark.usefixtures("restore_logging")

@@ -185,7 +185,8 @@ report:
   enabled: false
   schedule: "0 20 * * *"
   timeZone: Asia/Jerusalem          # the CronJob's zone and the mail's dates
-  theme: dark                       # dark (stays dark in every mail client) or light
+  layout: brief                     # brief: one page for senior managers; wall: the server wall per network
+  theme: dark                       # the wall's colors, dark or light; the brief has one light design
   grafanaUrl: ""                    # Grafana's base URL for the footer link; empty: no link
   mail:
     url: ""                         # https://<mail-api-host>/mail/send

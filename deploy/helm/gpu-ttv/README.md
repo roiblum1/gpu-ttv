@@ -122,7 +122,7 @@ grafana:
    report:
      enabled: true
      grafanaUrl: https://<grafana-host>          # the footer's dashboards link
-     theme: dark                                 # or light
+     layout: brief                               # one page for senior managers; wall: the server wall
      mail:
        url: https://<mail-api-host>/mail/send
        from: <registered-sender>@<mail-domain>    # the sender the API key is registered with
@@ -135,6 +135,10 @@ grafana:
 4. A failed run (mail API not 2xx, a rejected recipient, no database) fails the Job; OpenShift's `KubeJobFailed` alert fires. A run retries only a request that never reached the API, so it never sends two mails.
 5. Changing `report.scope` or `report.mail.recipients` takes effect at the next run after `helm upgrade`; no image build.
 6. Replacing an earlier report CronJob (for example a hand-made `ttv-daily-report`): delete it after the first good run of this one, or managers get two mails.
+
+## Upgrading from 0.8.x
+
+0.9.0 makes the daily report a one-page brief (ADR-0014): a headline, four numbers, the fleet bar, GPUs by type sorted by money lost, the networks and where to act. One light design that Outlook's dark mode repaints. To keep the 0.8 mail, set `report.layout: wall`. The subject now reads "GPU Time-to-Value daily brief, <day>: N of M GPUs idle"; update any mail rule that matches the old subject. No migration; the metrics between the networks stay format 2.
 
 ## Upgrading from 0.7.x
 

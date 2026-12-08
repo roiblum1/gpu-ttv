@@ -190,7 +190,7 @@ app.kubernetes.io/component: {{ .component }}
 {{- $_ := set $scope "label" $r.scope.label -}}
 {{- end -}}
 {{- $mail := dict "url" $r.mail.url "from" $r.mail.from "recipients" $r.mail.recipients "api_key_file" "/var/run/secrets/ttv/report-mail/api-key" "ca_file" "/etc/pki/ttv-report-mail/ca.pem" "timeout_seconds" $r.mail.timeoutSeconds -}}
-{{- $file := dict "timezone" $r.timeZone "theme" ($r.theme | default "dark") "networks" .Values.grafana.networks "scope" $scope "mail" $mail -}}
+{{- $file := dict "timezone" $r.timeZone "layout" ($r.layout | default "brief") "theme" ($r.theme | default "dark") "networks" .Values.grafana.networks "scope" $scope "mail" $mail -}}
 {{- if $r.grafanaUrl -}}
 {{- $_ := set $file "grafana_url" $r.grafanaUrl -}}
 {{- end -}}

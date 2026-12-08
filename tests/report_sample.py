@@ -24,13 +24,16 @@ from ttv.report.config import ReportConfig
 
 NOW = datetime(2026, 12, 7, 18, 0, tzinfo=UTC)  # 20:00 in Israel
 H, MIN = timedelta(hours=1), timedelta(minutes=1)
-H200 = "NVIDIA H200 141GB"
+H200, B200, B300 = "NVIDIA H200 141GB", "NVIDIA B200 180GB", "NVIDIA B300 288GB"
+H100, L40S = "NVIDIA H100 80GB", "NVIDIA L40S"
 N1, N2 = "network1", "network2"
 
 
 def sample(**changes: Any) -> ReportData:
     """
-    A report's numbers: network1 512 GPUs, network2 320; 68 GPUs unused now.
+    A report's numbers: network1 512 GPUs, network2 320; 68 GPUs unused now, 62 a day ago.
+
+    By type: H200 320, B200 192, H100 176, B300 128 (unpriced), L40S 16.
 
     Args:
         **changes (Any): Fields to replace.
@@ -42,18 +45,31 @@ def sample(**changes: Any) -> ReportData:
         now=NOW,
         fleet=(Fleet(N1, 64, 512), Fleet(N2, 40, 320)),
         composition=(
-            Part(N1, "in_use", 390),
-            Part(N1, "test", 20),
-            Part(N1, "empty", 44),
-            Part(N1, "not_served", 10),
-            Part(N1, "other_waste", 24),
-            Part(N1, "repair", 8),
-            Part(N1, "no_data", 16),
-            Part(N2, "in_use", 262),
-            Part(N2, "empty", 24),
-            Part(N2, "not_served", 4),
-            Part(N2, "other_waste", 22),
-            Part(N2, "no_data", 8),
+            Part(N1, H200, "in_use", 144),
+            Part(N1, H200, "empty", 24),
+            Part(N1, H200, "not_served", 8),
+            Part(N1, H200, "other_waste", 8),
+            Part(N1, H200, "repair", 8),
+            Part(N1, B200, "in_use", 96),
+            Part(N1, B200, "empty", 16),
+            Part(N1, B200, "other_waste", 8),
+            Part(N1, B200, "no_data", 8),
+            Part(N1, H100, "in_use", 134),
+            Part(N1, H100, "test", 20),
+            Part(N1, H100, "empty", 4),
+            Part(N1, H100, "not_served", 2),
+            Part(N1, H100, "other_waste", 8),
+            Part(N1, H100, "no_data", 8),
+            Part(N1, L40S, "in_use", 16),
+            Part(N2, B300, "in_use", 104),
+            Part(N2, B300, "empty", 16),
+            Part(N2, B300, "other_waste", 8),
+            Part(N2, H200, "in_use", 98),
+            Part(N2, H200, "empty", 8),
+            Part(N2, H200, "other_waste", 14),
+            Part(N2, H200, "no_data", 8),
+            Part(N2, B200, "in_use", 60),
+            Part(N2, B200, "not_served", 4),
         ),
         unused=(
             UnusedGroup(N1, "NVIDIA H200 141GB", 8, True, 3, 24, 576.0, 18432.0, False),
@@ -63,6 +79,7 @@ def sample(**changes: Any) -> ReportData:
             UnusedGroup(N2, "NVIDIA B300 288GB", 8, True, 2, 16, 312.0, None, True),
             UnusedGroup(N2, "NVIDIA H200 141GB", 8, True, 1, 8, 192.0, 6144.0, False),
         ),
+        idle_day_ago=62,
         test_clusters=(
             ServersOnTestCluster(N1, "ocp4-llm-prep", "NVIDIA H100 80GB", 8, 2, 16),
             ServersOnTestCluster(N2, "ocp4-bpod-test", "NVIDIA H200 141GB", 8, 1, 8),

@@ -612,7 +612,7 @@ def test_the_report_settings_load_and_name_the_mounted_files(
     raw = yaml.safe_load(config_map_file(full_docs, "-report", "report.yaml"))
     settings = ReportConfig.model_validate(raw)
     assert settings.networks == ["network1", "network2"]
-    assert settings.theme == "dark"
+    assert (settings.layout, settings.theme) == ("brief", "dark")
     assert settings.scope.cluster_pattern == "llm|bpod" and settings.scope.clusters == "llm / bpod"
     assert settings.mail is not None
     pod = report_job(full_docs)["spec"]["jobTemplate"]["spec"]["template"]["spec"]
@@ -624,8 +624,10 @@ def test_the_report_settings_load_and_name_the_mounted_files(
 
 def test_changing_the_scope_or_recipients_needs_no_new_image() -> None:
     docs = render(CHART, "-f", str(FULL_VALUES), "--set", "report.scope.clusterPattern=gpu-prod",
-                  "--set", "report.mail.recipients={x@example.internal}")  # fmt: skip
+                  "--set", "report.mail.recipients={x@example.internal}",
+                  "--set", "report.layout=wall")  # fmt: skip
     raw = yaml.safe_load(config_map_file(docs, "-report", "report.yaml"))
+    assert raw["layout"] == "wall"
     assert raw["scope"]["cluster_pattern"] == "gpu-prod"
     assert raw["mail"]["recipients"] == ["x@example.internal"]
 

@@ -133,7 +133,10 @@ class ReportConfig(BaseModel):
 
     Attributes:
         timezone (str): Dates and times in the mail.
-        theme (Literal["dark", "light"]): The mail's colors; dark stays dark in every client.
+        layout (Literal["brief", "wall"]): `brief`, one page for senior managers, or `wall`, the
+            server wall per network.
+        theme (Literal["dark", "light"]): The wall layout's colors; the brief has one light
+            design that each client's dark mode repaints.
         networks (list[str]): Network order: the first is drawn blue, the second orange.
         grafana_url (str | None): Grafana's base URL, for the footer link.
         scope (ReportScope): What the report covers.
@@ -143,6 +146,7 @@ class ReportConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     timezone: str = "Asia/Jerusalem"
+    layout: Literal["brief", "wall"] = "brief"
     theme: Literal["dark", "light"] = "dark"
     networks: list[str] = Field(default_factory=list)
     grafana_url: str | None = Field(default=None, pattern=r"^https?://")

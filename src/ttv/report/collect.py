@@ -28,24 +28,41 @@ WHERE ended_at IS NULL AND cluster ~* %(cf)s
 GROUP BY 1
 """
 
-# Where the fleet's GPUs are now; a server's open buckets sum to its GPUs, so the parts sum to the
-# fleet. First match wins: empty and not_served (the waste) before test (on a test cluster or held
-# by a test-named workload), so "nothing running" equals "Unused today" (ADR-0014).
+# Where the fleet's GPUs are now, by network and GPU model; a server's open buckets sum to its
+# GPUs, so the parts sum to the fleet. First match wins: empty and not_served (the waste) before
+# test (on a test cluster or held by a test-named workload), so "nothing running" equals "Unused
+# today" (ADR-0014).
 COMPOSITION: LiteralString = """
-SELECT coalesce(ttv_network(cluster, asset_id), 'Unknown') AS network,
-       CASE WHEN category = 'IDLE' AND stage = 'EMPTY' THEN 'empty'
-            WHEN category = 'IDLE' AND reason_code = ANY(%(reasons)s) THEN 'not_served'
-            WHEN category IN ('PRODUCTIVE', 'IDLE')
-                 AND (cluster ~* %(tc)s OR coalesce(holder_ref, '') ~* %(tw)s) THEN 'test'
-            WHEN category = 'PRODUCTIVE' THEN 'in_use'
-            WHEN category = 'IDLE' THEN 'other_waste'
-            WHEN category = 'NOT_CHARGED' THEN 'repair'
+SELECT coalesce(ttv_network(i.cluster, i.asset_id), 'Unknown') AS network,
+       coalesce(ga.canonical, i.gpu_model, 'Unknown model') AS model,
+       CASE WHEN i.category = 'IDLE' AND i.stage = 'EMPTY' THEN 'empty'
+            WHEN i.category = 'IDLE' AND i.reason_code = ANY(%(reasons)s) THEN 'not_served'
+            WHEN i.category IN ('PRODUCTIVE', 'IDLE')
+                 AND (i.cluster ~* %(tc)s OR coalesce(i.holder_ref, '') ~* %(tw)s) THEN 'test'
+            WHEN i.category = 'PRODUCTIVE' THEN 'in_use'
+            WHEN i.category = 'IDLE' THEN 'other_waste'
+            WHEN i.category = 'NOT_CHARGED' THEN 'repair'
             ELSE 'no_data' END AS part,
-       sum(gpus) AS gpus
-FROM capacity_intervals
-WHERE ended_at IS NULL AND cluster ~* %(cf)s
-GROUP BY 1, 2
-ORDER BY 1, 2
+       sum(i.gpus) AS gpus
+FROM capacity_intervals i
+LEFT JOIN gpu_model_aliases ga ON ga.raw_model = i.gpu_model
+WHERE i.ended_at IS NULL AND i.cluster ~* %(cf)s
+GROUP BY 1, 2, 3
+ORDER BY 1, 2, 3
+"""
+
+# Empty idle GPUs 24 hours ago, for "vs yesterday"; unknown (NULL) unless a scan had finished by
+# then, since an empty ledger would read as zero.
+IDLE_DAY_AGO: LiteralString = """
+SELECT CASE WHEN EXISTS (
+         SELECT 1 FROM scan_runs
+         WHERE kind = 'engine' AND status IN ('ok', 'partial')
+           AND finished_at <= %(now)s - interval '24 hours')
+       THEN (SELECT coalesce(sum(gpus), 0) FROM capacity_intervals
+             WHERE category = 'IDLE' AND stage = 'EMPTY' AND cluster ~* %(cf)s
+               AND started_at <= %(now)s - interval '24 hours'
+               AND coalesce(ended_at, %(now)s) > %(now)s - interval '24 hours')
+       END AS gpus
 """
 
 # Per server: its idle GPUs now (the open interval; NULL = back in work) and its idle GPU-hours
@@ -239,15 +256,17 @@ class Fleet:
 @dataclass(frozen=True)
 class Part:
     """
-    Some of a network's GPUs now, by what they do.
+    Some of a network's GPUs of one model now, by what they do.
 
     Attributes:
         network (str): Network.
+        model (str): GPU model (canonical, else raw, else `Unknown model`).
         part (str): in_use, test, empty, not_served, other_waste, repair or no_data.
         gpus (int): GPUs.
     """
 
     network: str
+    model: str
     part: str
     gpus: int
 
@@ -446,8 +465,9 @@ class ReportData:
     Attributes:
         now (datetime): The report's time; the window is the 24 hours before it.
         fleet (tuple[Fleet, ...]): Per network.
-        composition (tuple[Part, ...]): Per network, what its GPUs do now.
+        composition (tuple[Part, ...]): Per network and model, what its GPUs do now.
         unused (tuple[UnusedGroup, ...]): Idle empty servers in the window.
+        idle_day_ago (int | None): Empty idle GPUs 24 hours ago; None before the ledger had data.
         test_clusters (tuple[ServersOnTestCluster, ...]): Servers on test clusters now.
         test_models (tuple[ModelForTest, ...]): Workloads for test.
         under_used (tuple[UnderUsed, ...]): Under-used workloads.
@@ -462,6 +482,7 @@ class ReportData:
     fleet: tuple[Fleet, ...]
     composition: tuple[Part, ...]
     unused: tuple[UnusedGroup, ...]
+    idle_day_ago: int | None
     test_clusters: tuple[ServersOnTestCluster, ...]
     test_models: tuple[ModelForTest, ...]
     under_used: tuple[UnderUsed, ...]
@@ -537,7 +558,9 @@ def collect(conn: psycopg.Connection[Any], scope: ReportScope, now: datetime) ->
             return cur.fetchall()
 
         fleet = tuple(Fleet(r["network"], r["servers"], r["gpus"]) for r in rows(FLEET))
-        composition = tuple(Part(r["network"], r["part"], r["gpus"]) for r in rows(COMPOSITION))
+        composition = tuple(
+            Part(r["network"], r["model"], r["part"], r["gpus"]) for r in rows(COMPOSITION)
+        )
         unused = tuple(
             UnusedGroup(
                 r["network"], r["model"], r["gpus_per_server"], r["still_idle"], r["servers"],
@@ -545,6 +568,7 @@ def collect(conn: psycopg.Connection[Any], scope: ReportScope, now: datetime) ->
             )
             for r in rows(UNUSED)
         )  # fmt: skip
+        idle_day_ago = rows(IDLE_DAY_AGO)[0]["gpus"]
         test_clusters = tuple(
             ServersOnTestCluster(
                 r["network"], r["cluster"], r["model"], r["gpus_per_server"], r["servers"],
@@ -593,6 +617,7 @@ def collect(conn: psycopg.Connection[Any], scope: ReportScope, now: datetime) ->
         fleet=fleet,
         composition=composition,
         unused=unused,
+        idle_day_ago=None if idle_day_ago is None else int(idle_day_ago),
         test_clusters=test_clusters,
         test_models=test_models,
         under_used=under_used,

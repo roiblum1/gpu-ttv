@@ -295,6 +295,78 @@ def esc(text: object) -> str:
     return html.escape(str(text), quote=True)
 
 
+def local_time(at: datetime, zone: ZoneInfo) -> str:
+    """
+    A time in the report's zone, e.g. `Mon 1 Dec, 14:00`.
+
+    Args:
+        at (datetime): The time.
+        zone (ZoneInfo): The report's zone.
+
+    Returns:
+        str: The local time.
+    """
+    local = at.astimezone(zone)
+    return f"{local:%a} {local.day} {local:%b}, {local:%H:%M}"
+
+
+def local_day(at: datetime, zone: ZoneInfo) -> str:
+    """
+    A day in the report's zone, e.g. `Monday, 7 December 2026`.
+
+    Args:
+        at (datetime): A time on that day.
+        zone (ZoneInfo): The report's zone.
+
+    Returns:
+        str: The local date.
+    """
+    local = at.astimezone(zone)
+    return f"{local:%A}, {local.day} {local:%B %Y}"
+
+
+def staleness(data: ReportData, zone: ZoneInfo) -> str | None:
+    """
+    Why the numbers may be old: no finished scan, the last over an hour old, or it failed.
+
+    Args:
+        data (ReportData): The numbers.
+        zone (ZoneInfo): The report's zone.
+
+    Returns:
+        str | None: The warning; None when the data is fresh.
+    """
+    h = data.health
+    if h is None:
+        return "No engine scan has finished yet: every number below is incomplete."
+    if data.now - h.finished_at > STALE_SCAN:
+        hours = (data.now - h.finished_at).total_seconds() / 3600
+        return (
+            "The data may be out of date: the last scan finished "
+            f"{local_time(h.finished_at, zone)}, {num(hours)} hours before this report."
+        )
+    if h.status == "failed":
+        return f"The last scan (#{h.scan_id}) failed: the numbers are from earlier scans."
+    return None
+
+
+def network_order(configured: Sequence[str], seen: Iterable[str]) -> list[str]:
+    """
+    The networks to show: configured ones first, in their order, then others, `Unknown` last.
+
+    Args:
+        configured (Sequence[str]): `networks` from the settings.
+        seen (Iterable[str]): Networks that have numbers.
+
+    Returns:
+        list[str]: The order.
+    """
+    found = set(seen)
+    named = [n for n in configured if n in found]
+    others = sorted(n for n in found if n not in configured and n != "Unknown")
+    return named + others + (["Unknown"] if "Unknown" in found else [])
+
+
 # --- building blocks --------------------------------------------------------------------------
 
 
@@ -593,9 +665,7 @@ class _Report:
         self.under = {(u.network, u.workload) for u in data.under_used}
         self.under_gpus = sum(u.gpus for u in data.under_used)
         seen = {f.network for f in data.fleet} | {g.network for g in data.unused}
-        named = [n for n in config.networks if n in seen]
-        others = sorted(n for n in seen if n not in config.networks and n != "Unknown")
-        self.networks = named + others + (["Unknown"] if "Unknown" in seen else [])
+        self.networks = network_order(config.networks, seen)
 
     def strong(self, text: object) -> str:
         """
@@ -664,8 +734,7 @@ class _Report:
         Returns:
             str: The local time.
         """
-        local = at.astimezone(self.zone)
-        return f"{local:%a} {local.day} {local:%b}, {local:%H:%M}"
+        return local_time(at, self.zone)
 
     def day(self) -> str:
         """
@@ -674,8 +743,7 @@ class _Report:
         Returns:
             str: The local date.
         """
-        local = self.d.now.astimezone(self.zone)
-        return f"{local:%A}, {local.day} {local:%B %Y}"
+        return local_day(self.d.now, self.zone)
 
     def block(self, inner: str, top: int = 16) -> str:
         """
@@ -758,18 +826,8 @@ class _Report:
         Returns:
             str: Its row, or "" when the data is fresh.
         """
-        h, t = self.d.health, self.t
-        if h is None:
-            text = "No engine scan has finished yet: every number below is incomplete."
-        elif self.d.now - h.finished_at > STALE_SCAN:
-            hours = (self.d.now - h.finished_at).total_seconds() / 3600
-            text = (
-                "The data may be out of date: the last scan finished "
-                f"{self.when(h.finished_at)}, {num(hours)} hours before this report."
-            )
-        elif h.status == "failed":
-            text = f"The last scan (#{h.scan_id}) failed: the numbers are from earlier scans."
-        else:
+        t, text = self.t, staleness(self.d, self.zone)
+        if text is None:
             return ""
         return (
             f'<tr><td bgcolor="{t.warn_bg}" style="background:{t.warn_bg};{FONT}font-size:13px;'
