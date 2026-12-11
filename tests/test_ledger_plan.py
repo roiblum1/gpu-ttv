@@ -9,7 +9,7 @@ from conftest import T0, server
 from ttv.classify import ClassifyContext, classify
 from ttv.config import Policy
 from ttv.ledger import LastStage, LedgerPlan, NewInterval, OpenInterval, key_of, plan
-from ttv.models import AssetInput, Decision, Reason, Stage
+from ttv.models import AssetInput, Category, Decision, Reason, Stage
 
 A = "cisco:cis0001"
 
@@ -130,6 +130,48 @@ def test_episode_survives_an_unknown_gap(policy: Policy) -> None:
     last = {A: LastStage("PROVISIONING", T0 - timedelta(days=10), True)}
     (new,) = run_plan(decide(policy), opened, now=T0 + timedelta(hours=4), last_stage=last).opens
     assert (new.stage_entered_at, new.stage_entered_lower_bound) == (T0 - timedelta(days=10), True)
+
+
+def as_state(base: Decision, category: Category, reason: Reason, stage: Stage | None) -> Decision:
+    """Asset A's decision with every bucket in the given state."""
+    owner = "Samurai" if stage is Stage.EMPTY else None
+    return dataclasses.replace(
+        base,
+        buckets=tuple(
+            dataclasses.replace(b, category=category, reason=reason, stage=stage, stage_owner=owner)
+            for b in base.buckets
+        ),
+    )
+
+
+def test_a_workload_ends_the_episode_and_the_next_one_starts_exactly(policy: Policy) -> None:
+    """The 2026-12-09 incident: empty, a model for 2.8 days, empty again; the clock restarts."""
+    empty = as_state(decide(policy), Category.IDLE, Reason.NO_WORKLOAD, Stage.EMPTY)
+    work = as_state(decide(policy), Category.PRODUCTIVE, Reason.SERVING_IN_USE, None)
+    first = run_plan(empty, [], known_assets={A}).opens[0]
+    t1, t2 = T0 + timedelta(minutes=25), T0 + timedelta(days=2, hours=20)
+    ran = run_plan(work, [as_open(first, 1)], now=t1).opens[0]
+    assert ran.stage_entered_at is None
+    last = {A: LastStage("EMPTY", first.stage_entered_at or T0, True, worked_since=True)}
+    (new,) = run_plan(empty, [as_open(ran, 2)], now=t2, last_stage=last).opens
+    assert (new.stage_entered_at, new.stage_entered_lower_bound) == (t2, False)
+
+
+def test_repair_ends_the_episode_too(policy: Policy) -> None:
+    repair = run_plan(decide(policy, maintenance_enabled=True), [], known_assets={A}).opens[0]
+    later = T0 + timedelta(hours=5)
+    last = {A: LastStage("PROVISIONING", T0 - timedelta(days=10), True, worked_since=True)}
+    (new,) = run_plan(decide(policy), [as_open(repair, 4)], now=later, last_stage=last).opens
+    assert (new.stage_entered_at, new.stage_entered_lower_bound) == (later, False)
+
+
+def test_after_work_then_unknown_the_new_episode_is_a_lower_bound(policy: Policy) -> None:
+    """The server may have been empty during the gap, but we never saw it: "≥" from the scan."""
+    unknown = run_plan(decide(policy, stale=True), [], known_assets={A}).opens[0]
+    later = T0 + timedelta(hours=4)
+    last = {A: LastStage("PROVISIONING", T0 - timedelta(days=10), True, worked_since=True)}
+    (new,) = run_plan(decide(policy), [as_open(unknown, 5)], now=later, last_stage=last).opens
+    assert (new.stage_entered_at, new.stage_entered_lower_bound) == (later, True)
 
 
 def test_known_asset_entering_a_stage_after_unknown_is_a_lower_bound(policy: Policy) -> None:

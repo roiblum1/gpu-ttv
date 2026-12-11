@@ -1,4 +1,4 @@
-# GPU Time-to-Value image: ttv-engine (default command) and ttv-pricing (ADR-0007).
+# GPU Time-to-Value image: ttv-engine (default command), ttv-pricing, ttv-report and ttv-repair-episodes (ADR-0007).
 #   podman build -t gpu-ttv:dev .
 # Air-gapped builds point PIP_INDEX_URL and the two base images at internal mirrors, or put a
 # wheelhouse in offline/wheelhouse/ (offline/README.md). Nothing is downloaded at runtime.
@@ -39,7 +39,7 @@ paths = {n: pathlib.Path("/app/.venv/bin") / n for n in targets}; \
  && /app/.venv/bin/python -m compileall -q --invalidation-mode unchecked-hash /app/src
 
 FROM ${PYTHON_IMAGE}
-ARG VERSION=0.9.1
+ARG VERSION=0.9.2
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="gpu-ttv" \
       org.opencontainers.image.description="GPU Time-to-Value: ttv-engine, ttv-pricing" \

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence, Set
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
@@ -96,11 +96,14 @@ class LastStage:
         stage (str): That stage.
         stage_entered_at (datetime): Its episode start.
         lower_bound (bool): Whether that start was a lower bound.
+        worked_since (bool): The asset ran a workload or was in repair after that interval
+            ended, so its episode is over.
     """
 
     stage: str
     stage_entered_at: datetime
     lower_bound: bool
+    worked_since: bool = False
 
 
 @dataclass(frozen=True)
@@ -256,9 +259,9 @@ def _stage_start(
     """
     Decide when the stage episode of a newly opened interval began.
 
-    The episode carries over while the asset stays in the same stage, even across reason
-    changes or gaps with no stage (UNKNOWN). A new asset uses the classifier's evidence;
-    otherwise the transition is dated to this scan.
+    The episode carries over while the asset stays in the same stage, across reason changes and
+    UNKNOWN gaps, but not across a workload or repair (ADR-0002, amendment 2026-12-11). A new
+    asset uses the classifier's evidence; otherwise the episode starts at this scan.
 
     Args:
         bucket (Bucket): The new bucket.
@@ -274,15 +277,166 @@ def _stage_start(
     if bucket.stage is None:
         return None, False
     stage = str(bucket.stage)
-    for interval in current:
-        if interval.stage == stage and interval.stage_entered_at is not None:
-            return interval.stage_entered_at, interval.stage_entered_lower_bound
-    if last is not None and last.stage == stage:
-        return last.stage_entered_at, last.lower_bound
+    carried = _carried(stage, current, last)
+    if carried is not None:
+        return carried
     if not known:
         clock = decision.stage_clocks.get(stage)
         if clock is not None and clock.since is not None and clock.since <= now:
             return clock.since, clock.lower_bound
         return now, True
-    came_from_staged = any(i.stage is not None for i in current)
-    return now, not came_from_staged
+    return now, _after_unknown(current)
+
+
+def _carried(
+    stage: str, current: Sequence[OpenInterval], last: LastStage | None
+) -> tuple[datetime, bool] | None:
+    """
+    The episode a new interval in `stage` continues, if any.
+
+    Args:
+        stage (str): The new interval's stage.
+        current (Sequence[OpenInterval]): The asset's intervals open before this scan.
+        last (LastStage | None): The asset's most recent staged interval.
+
+    Returns:
+        tuple[datetime, bool] | None: An open same-stage interval's episode, else the last
+            staged one's unless the asset worked or was in repair since; None for a new episode.
+    """
+    for interval in current:
+        if interval.stage == stage and interval.stage_entered_at is not None:
+            return interval.stage_entered_at, interval.stage_entered_lower_bound
+    if last is not None and last.stage == stage and not last.worked_since:
+        return last.stage_entered_at, last.lower_bound
+    return None
+
+
+def _after_unknown(current: Sequence[OpenInterval]) -> bool:
+    """
+    Whether a known asset's new episode start is a lower bound: nothing known just before it.
+
+    Args:
+        current (Sequence[OpenInterval]): The asset's intervals open before this scan.
+
+    Returns:
+        bool: True after UNKNOWN or with nothing open; False after any known state.
+    """
+    return not current or any(i.key.category == "UNKNOWN" for i in current)
+
+
+@dataclass(frozen=True)
+class Recorded:
+    """
+    One stored ledger interval, for replaying episode starts.
+
+    Attributes:
+        interval (OpenInterval): Its fields, as stored.
+        ended_at (datetime | None): When it closed; None while open.
+    """
+
+    interval: OpenInterval
+    ended_at: datetime | None
+
+
+@dataclass(frozen=True)
+class EpisodeFix:
+    """
+    A stored episode start that the current rule dates differently.
+
+    Attributes:
+        interval_id (int): Row id.
+        asset_id (str): Asset.
+        stage (str): Stage.
+        started_at (datetime): When the interval opened.
+        stored (tuple[datetime, bool]): Stored `(stage_entered_at, lower_bound)`.
+        replayed (tuple[datetime, bool]): What the current rule gives.
+    """
+
+    interval_id: int
+    asset_id: str
+    stage: str
+    started_at: datetime
+    stored: tuple[datetime, bool]
+    replayed: tuple[datetime, bool]
+
+
+_WORK = frozenset({"PRODUCTIVE", "NOT_CHARGED"})
+
+
+def replay_episodes(history: Sequence[Recorded]) -> list[EpisodeFix]:
+    """
+    Date every staged interval's episode again with `_stage_start`'s rule, oldest first.
+
+    Args:
+        history (Sequence[Recorded]): Every interval of the assets to check, in any order.
+
+    Returns:
+        list[EpisodeFix]: Intervals whose stored start differs, by asset and opening time.
+    """
+    by_asset: dict[str, list[Recorded]] = defaultdict(list)
+    for row in history:
+        by_asset[row.interval.asset_id].append(row)
+    return [fix for asset_id in sorted(by_asset) for fix in _replay_asset(by_asset[asset_id])]
+
+
+def _replay_asset(rows: Sequence[Recorded]) -> list[EpisodeFix]:
+    """
+    Replay one asset's scans from its stored intervals, using the starts already replayed.
+
+    The asset's first intervals keep their stored start: the classifier's clock dated them.
+
+    Args:
+        rows (Sequence[Recorded]): All of the asset's intervals.
+
+    Returns:
+        list[EpisodeFix]: Its intervals whose stored start differs, by opening time.
+    """
+    ordered = sorted(rows, key=lambda r: (r.interval.started_at, r.interval.id))
+    dated: dict[int, OpenInterval] = {}
+    fixes: list[EpisodeFix] = []
+    for row in ordered:
+        x = row.interval
+        earlier = [(dated.get(r.interval.id, r.interval), r.ended_at) for r in ordered
+                   if r.interval.started_at < x.started_at]  # fmt: skip
+        if x.stage is None or x.stage_entered_at is None or not earlier:
+            continue
+        current = [i for i, ended in earlier if ended is None or ended >= x.started_at]
+        entered, lower = _carried(x.stage, current, _last_stage(earlier)) or (
+            x.started_at,
+            _after_unknown(current),
+        )
+        dated[x.id] = replace(x, stage_entered_at=entered, stage_entered_lower_bound=lower)
+        if (entered, lower) != (x.stage_entered_at, x.stage_entered_lower_bound):
+            fixes.append(
+                EpisodeFix(
+                    x.id,
+                    x.asset_id,
+                    x.stage,
+                    x.started_at,
+                    (x.stage_entered_at, x.stage_entered_lower_bound),
+                    (entered, lower),
+                )
+            )
+    return fixes
+
+
+def _last_stage(earlier: Sequence[tuple[OpenInterval, datetime | None]]) -> LastStage | None:
+    """
+    What `store.load_state` would have read as the last staged interval, from earlier intervals.
+
+    Args:
+        earlier (Sequence[tuple[OpenInterval, datetime | None]]): Intervals opened before the
+            scan, oldest first, with their close times.
+
+    Returns:
+        LastStage | None: The most recent one with a stage, if any.
+    """
+    staged = [(i, ended) for i, ended in earlier if i.stage and i.stage_entered_at]
+    if not staged:
+        return None
+    last, ended = staged[-1]
+    assert last.stage and last.stage_entered_at  # filtered above
+    worked = ended is not None and any(
+        i.key.category in _WORK and i.started_at >= ended for i, _ in earlier
+    )
+    return LastStage(last.stage, last.stage_entered_at, last.stage_entered_lower_bound, worked)

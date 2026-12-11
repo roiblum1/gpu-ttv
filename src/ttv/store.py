@@ -35,11 +35,17 @@ _UPSERT_OBJECTIVE = """
 INSERT INTO stage_objectives (policy_version, stage, objective) VALUES (%s, %s, %s)
 ON CONFLICT (policy_version, stage) DO UPDATE SET objective = EXCLUDED.objective
 """
+# Each asset's last staged interval, and whether it worked or was in repair since (ADR-0002).
 _LAST_STAGE = """
-SELECT DISTINCT ON (asset_id) asset_id, stage, stage_entered_at, stage_entered_lower_bound
-FROM capacity_intervals
-WHERE stage IS NOT NULL AND stage_entered_at IS NOT NULL
-ORDER BY asset_id, started_at DESC, id DESC
+SELECT l.*, l.ended_at IS NOT NULL AND EXISTS (
+         SELECT 1 FROM capacity_intervals w
+         WHERE w.asset_id = l.asset_id AND w.category IN ('PRODUCTIVE', 'NOT_CHARGED')
+           AND w.started_at >= l.ended_at) AS worked_since
+FROM (SELECT DISTINCT ON (asset_id) asset_id, stage, stage_entered_at, stage_entered_lower_bound,
+             ended_at
+      FROM capacity_intervals
+      WHERE stage IS NOT NULL AND stage_entered_at IS NOT NULL
+      ORDER BY asset_id, started_at DESC, id DESC) l
 """
 _RECORD_SOURCE = """
 INSERT INTO source_state (name, failed_scans, last_success_at, last_attempt_at, last_error)
@@ -436,13 +442,13 @@ class PostgresStore:
         )
         last_stage = {
             r["asset_id"]: LastStage(
-                r["stage"], r["stage_entered_at"], r["stage_entered_lower_bound"]
+                r["stage"], r["stage_entered_at"], r["stage_entered_lower_bound"], r["worked_since"]
             )
             for r in await self._all(_LAST_STAGE)
         }
         assets = await self._all("SELECT asset_id, last_observed_at FROM assets")
         return LedgerState(
-            [_open_interval(r) for r in open_rows],
+            [interval_from_row(r) for r in open_rows],
             last_stage,
             {r["asset_id"]: r["last_observed_at"] for r in assets},
         )
@@ -897,9 +903,9 @@ def _asset_params(a: AssetRow, now: datetime) -> tuple[Any, ...]:
     )
 
 
-def _open_interval(r: dict[str, Any]) -> OpenInterval:
+def interval_from_row(r: dict[str, Any]) -> OpenInterval:
     """
-    Convert an open `capacity_intervals` row into an OpenInterval.
+    Convert a `capacity_intervals` row into an OpenInterval (open or not).
 
     Args:
         r (dict[str, Any]): The row.

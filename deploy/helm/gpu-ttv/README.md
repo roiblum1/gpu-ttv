@@ -136,6 +136,21 @@ grafana:
 5. Changing `report.scope` or `report.mail.recipients` takes effect at the next run after `helm upgrade`; no image build.
 6. Replacing an earlier report CronJob (for example a hand-made `ttv-daily-report`): delete it after the first good run of this one, or managers get two mails.
 
+## Upgrading from 0.9.1
+
+0.9.2 fixes the stage clock (ADR-0002, amendment 2026-12-11). A server that goes back to a stage after running a workload or after repair now starts a new episode; before, it kept the old start, so "Empty for" and "Idle cost so far" in the brief, overdue GPU-hours, the overdue alerts and the delivery clocks counted the time it was working. No migration; the metrics between the networks stay format 2.
+
+The rows already in the ledger keep the wrong start until you re-date them, once, on each network's install after the upgrade. `ttv-repair-episodes` replays every server's history and prints what it would change; it writes only with `--apply`, and only while the engine is stopped:
+
+```bash
+oc debug deploy/<name>-engine -- ttv-repair-episodes            # dry run: read and print
+oc scale deploy/<name>-engine --replicas=0
+oc debug deploy/<name>-engine -- ttv-repair-episodes --apply
+oc scale deploy/<name>-engine --replicas=1                      # engine.replicaCount
+```
+
+`<name>-engine` is the engine Deployment (`oc get deploy`). `oc debug` runs the command in a copy of its pod, with the same database settings. Take the Postgres backup before `--apply`. A second dry run should print "Nothing to change".
+
 ## Upgrading from 0.9.0
 
 0.9.1 changes the report's numbers, in both layouts (ADR-0014, the 0.9.1 amendment). Any GPU on a test cluster or held by a test- or lab-named workload is now non-production, whatever it does. So an empty server on a prep cluster no longer counts as idle, and a lab model with little traffic is no longer a model to review: idle now and idle cost can be lower than in the last 0.9.0 mail ("vs yesterday" uses the new rule on both days). The brief's fleet bar has eight parts instead of five, and "Where to act" lists every idle server, costliest first. No migration; the metrics between the networks stay format 2.

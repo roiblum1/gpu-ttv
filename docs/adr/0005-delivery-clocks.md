@@ -67,4 +67,4 @@ These runs predate ADR-0008: the stage clocks then included DC. The lab ledger a
 
 - With hours of history (the lab), almost every clock says "insufficient history". A Redbull episode that starts at server-scan's `created_at` is a lower bound by construction, because first ingest is not a receipt date (ADR-0008). That is the intended reading, not a defect.
 - If the engine ever sets milestone `lower_bound = false` itself, the page uses that flag directly; the evidence rules above become redundant but stay correct.
-- Known simplification: the ledger resumes a stage episode when an asset returns to the same stage after a PRODUCTIVE or UNKNOWN gap (`_stage_clock` uses the last staged interval). Such an episode's duration includes the gap, and it is open again until the asset leaves the stage.
+- The ledger resumes a stage episode when an asset returns to the same stage after an UNKNOWN gap, and such an episode's duration includes the gap. Until 0.9.2 it also resumed one after a PRODUCTIVE or NOT_CHARGED interval, reopening an episode that had ended in a hand-over; that is fixed, and `ttv-repair-episodes` re-dates the history (ADR-0002, amendment 2026-12-11).
