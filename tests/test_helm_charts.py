@@ -614,6 +614,7 @@ def test_the_report_settings_load_and_name_the_mounted_files(
     assert settings.networks == ["network1", "network2"]
     assert (settings.layout, settings.theme) == ("brief", "dark")
     assert settings.scope.cluster_pattern == "llm|bpod" and settings.scope.clusters == "llm / bpod"
+    assert settings.scope.test_workload_names == ["lab", "test", "lipper"]
     assert settings.mail is not None
     pod = report_job(full_docs)["spec"]["jobTemplate"]["spec"]["template"]["spec"]
     mounts = {m["mountPath"] for m in pod["containers"][0]["volumeMounts"]}
@@ -653,8 +654,18 @@ def test_the_report_pod_takes_no_connections_and_egress_adds_dns(
         (["--set", "report.mail.from="], "report.mail.from"),
         (["--set", "report.mail.recipients=null"], "report.mail.recipients"),
         (["--set", "report.mail.apiKeySecret="], "apiKeySecret"),
+        (["--set", "report.scope.testWorkloadPattern=lab"], "testWorkloadPattern"),
+        (["--set-json", 'report.scope.testWorkloadNames=["lab|test"]'], "testWorkloadNames"),
     ],
-    ids=["no-database", "plain-http", "no-sender", "no-recipients", "no-key-secret"],
+    ids=[
+        "no-database",
+        "plain-http",
+        "no-sender",
+        "no-recipients",
+        "no-key-secret",
+        "old-pattern-key",
+        "a-pattern-not-a-word",
+    ],
 )
 def test_an_incomplete_report_is_refused(change: list[str], message: str) -> None:
     result = helm_template(CHART, "-f", str(FULL_VALUES), *change)

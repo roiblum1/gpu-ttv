@@ -40,7 +40,8 @@ class ReportScope(BaseModel):
     Attributes:
         cluster_pattern (str): Clusters in the report; every number is limited to them.
         test_cluster_pattern (str): Of those, the test clusters.
-        test_workload_pattern (str): Workloads (namespace or model name) that are for test.
+        test_workload_names (list[str]): Words that mark a workload as for test when its
+            namespace or name contains one (any case, anywhere).
         underutilized_reasons (list[Reason]): Reason codes counted as under-used.
         label (str | None): The clusters' name in the mail; None: the pattern, `|` as ` / `.
     """
@@ -49,15 +50,44 @@ class ReportScope(BaseModel):
 
     cluster_pattern: str = Field(min_length=1)
     test_cluster_pattern: str = Field(min_length=1)
-    test_workload_pattern: str = Field(min_length=1)
+    test_workload_names: list[str] = Field(min_length=1)
     underutilized_reasons: list[Reason] = Field(
         default_factory=lambda: [Reason.LOW_USE, Reason.NO_REAL_DEMAND], min_length=1
     )
     label: str | None = None
 
-    _patterns = field_validator("cluster_pattern", "test_cluster_pattern", "test_workload_pattern")(
-        _regex
-    )
+    _patterns = field_validator("cluster_pattern", "test_cluster_pattern")(_regex)
+
+    @field_validator("test_workload_names")
+    @classmethod
+    def _names(cls, value: list[str]) -> list[str]:
+        """
+        Accept only plain words, as Kubernetes names use them, so none acts as a pattern.
+
+        Args:
+            value (list[str]): The words.
+
+        Returns:
+            list[str]: The words, stripped.
+
+        Raises:
+            ValueError: A word is empty or holds anything but letters, digits, `.`, `_` or `-`.
+        """
+        out = [v.strip() for v in value]
+        bad = [v for v in out if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", v)]
+        if bad:
+            raise ValueError(f"not plain words (letters, digits, . _ -): {bad}")
+        return out
+
+    @property
+    def test_workload_pattern(self) -> str:
+        """
+        The test words as one case-insensitive pattern for Postgres `~*`.
+
+        Returns:
+            str: E.g. `lab|test|lipper`; `.` and `-` escaped.
+        """
+        return "|".join(re.escape(n) for n in self.test_workload_names)
 
     @property
     def clusters(self) -> str:

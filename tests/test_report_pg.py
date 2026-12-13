@@ -34,6 +34,7 @@ from ttv.report.collect import (
     Stuck,
     UnderUsed,
     UnusedGroup,
+    WasteHours,
     collect,
 )
 from ttv.report.config import ReportScope
@@ -48,7 +49,9 @@ H200, B200, H100, B300 = "NVIDIA H200", "NVIDIA B200", "NVIDIA H100 80GB HBM3", 
 CANONICAL = {H200: ("NVIDIA H200 141GB", "10"), B200: ("NVIDIA B200 180GB", "12"),
              H100: ("NVIDIA H100 80GB", "5"), B300: ("NVIDIA B300 288GB", None)}  # fmt: skip
 SCOPE = ReportScope(
-    cluster_pattern="llm|bpod", test_cluster_pattern="prep|test", test_workload_pattern="lab|test"
+    cluster_pattern="llm|bpod",
+    test_cluster_pattern="prep|test",
+    test_workload_names=["lab", "test"],
 )
 type Conn = psycopg.Connection[dict[str, Any]]
 
@@ -437,6 +440,39 @@ def test_power_health_leaderboard_and_price_list(
     assert data.price_list is not None and data.price_list.region == "us-east-1"
 
 
+def test_waste_hours_count_unused_test_and_barely_used_in_the_window(data: ReportData) -> None:
+    """
+    The brief's cost: test first (gpu-a5 on the prep cluster), then empty, then too little traffic.
+
+    gpu-a3's empty stretch counts its last 18 hours in the window; gpu-a7 is out of scope.
+    """
+    rounded = [
+        replace(w, gpu_hours=round(w.gpu_hours, 6), usd=None if w.usd is None else round(w.usd, 6))
+        for w in data.waste
+    ]
+    assert rounded == [
+        WasteHours("empty", 192 + 128 + 144 + 40.0, 1920 + 1536 + 720.0, True),
+        WasteHours("not_served", 96 + 96.0, 480 + 480.0, False),
+        WasteHours("test", 192.0, 960.0, False),
+    ]
+
+
+def test_test_workload_names_are_plain_words(ledger: tuple[Conn, datetime]) -> None:
+    """A name with `-` or `.` matches as written; `qwen` alone marks the lab model test."""
+    _, now = ledger
+    scope = SCOPE.model_copy(update={"test_workload_names": ["no.such-name", "qwen"]})
+    assert scope.test_workload_pattern == r"no\.such\-name|qwen"
+    with psycopg.connect(DSN or "", autocommit=True) as fresh:
+        models = collect(fresh, scope, now).test_models
+    assert [m.workload for m in models] == [
+        "inference/LLMInferenceService/scout",
+        "llm-lab/LLMInferenceService/qwen",
+    ]
+    for bad in (["lab|test"], [".*"], [""], []):
+        with pytest.raises(ValueError):
+            ReportScope.model_validate(SCOPE.model_dump() | {"test_workload_names": bad})
+
+
 def test_test_comes_first_and_every_idle_server_is_listed(ledger: tuple[Conn, datetime]) -> None:
     """
     The user: test GPUs are test whatever they do, never idle or to review; all idle servers.
@@ -498,7 +534,7 @@ def _settings(tmp_path: Path, *, mail: bool, layout: str | None = None) -> Path:
     raw: dict[str, Any] = {
         "networks": [N1, N2],
         "scope": {"cluster_pattern": "llm|bpod", "test_cluster_pattern": "prep|test",
-                  "test_workload_pattern": "lab|test"},
+                  "test_workload_names": ["lab", "test"]},
     }  # fmt: skip
     if layout:
         raw["layout"] = layout
@@ -526,19 +562,15 @@ def test_dry_run_prints_the_brief_and_sends_nothing(
     assert cli.main([*args, "--database-url", DSN or ""]) == 0
     out, err = capsys.readouterr()
     text = out.splitlines()
-    assert (
-        "43% of our GPUs are idle with nothing running. Idle time cost at least $4.2K in the last "
-        "24 hours, at AWS prices." in text
-    )
-    assert "▲ 8 vs yesterday" in text  # 24 idle now, 16 a day ago
-    i = text.index("BY GPU TYPE")
-    assert text[i + 2 : i + 6] == [
-        "H200 141GB 16 8 50% — — $1.9K", "B200 180GB 8 8 100% — — $1.5K",
-        "H100 80GB 24 0 8 8 $720", "B300 288GB 8 8 100% — — not priced",
+    assert "▲ 8 vs yesterday" in text  # 24 unused now, 16 a day ago
+    assert "≥ $6.1K in 24 h, at AWS prices" in text  # 4,176 unused + 960 test + 960 barely used
+    i = text.index("BY GPU TYPE, BIGGEST FIRST")
+    assert text[i + 2 : i + 7] == [
+        "B300 288GB 8 — — 8 100% of 8", "B200 180GB 8 — — 8 100% of 8",
+        "H200 141GB 8 — — 8 50% of 16", "H100 80GB — 8 8 16 67% of 24",
+        "Total 24 8 8 40 71% of 56",
     ]  # fmt: skip
-    assert "1 Reassign or release 3 idle servers" in text and "2 Review chat and contracts" in text
-    i = text.index("Server GPU type Network GPUs Empty for Idle cost so far")
-    assert [ln.split()[0] for ln in text[i + 1 : i + 4]] == ["gpu-a1", "gpu-a2", "gpu-a4"]
+    assert "gpu-a1" not in out and "contracts" not in out  # no server or model names
     events = [json.loads(line) for line in err.splitlines()]
     assert events[0]["event"] == "report.rendered" and events[0]["layout"] == "brief"
 
@@ -580,7 +612,7 @@ def test_a_send_logs_sent_ok_and_never_the_key(
     assert (line["result"], line["accepted"], line["rejected"], line["recipients"]) == (
         "SENT-OK", 1, 0, 1,
     )  # fmt: skip
-    assert len(sent) == 1 and sent[0].endswith("24 of 56 GPUs idle")
+    assert len(sent) == 1 and sent[0].endswith("24 GPUs unused, 8 on test, 71% of 56 wasted")
 
 
 @pytest.mark.usefixtures("restore_logging")

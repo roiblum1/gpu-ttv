@@ -185,7 +185,7 @@ app.kubernetes.io/component: {{ .component }}
 {{/* The report's settings file (ADR-0014); file paths match the CronJob's mounts. */}}
 {{- define "gpu-ttv.reportFile" -}}
 {{- $r := .Values.report -}}
-{{- $scope := dict "cluster_pattern" $r.scope.clusterPattern "test_cluster_pattern" $r.scope.testClusterPattern "test_workload_pattern" $r.scope.testWorkloadPattern "underutilized_reasons" $r.scope.underutilizedReasons -}}
+{{- $scope := dict "cluster_pattern" $r.scope.clusterPattern "test_cluster_pattern" $r.scope.testClusterPattern "test_workload_names" $r.scope.testWorkloadNames "underutilized_reasons" $r.scope.underutilizedReasons -}}
 {{- if $r.scope.label -}}
 {{- $_ := set $scope "label" $r.scope.label -}}
 {{- end -}}

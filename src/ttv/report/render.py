@@ -1166,7 +1166,7 @@ class _Report:
         elsewhere = sum(m.gpus for m in models if not m.on_test_cluster)
         total = on_clusters + elsewhere
         clusters = ReportScope.words(self.scope.test_cluster_pattern)
-        names = ReportScope.words(self.scope.test_workload_pattern)
+        names = "/".join(self.scope.test_workload_names)
         types = kinds((g.model, g.total_gpus) for g in groups)
         sub = esc(
             f"{num(on_clusters)} on {clusters} clusters"

@@ -19,6 +19,7 @@ from ttv.report.collect import (
     TopWaste,
     UnderUsed,
     UnusedGroup,
+    WasteHours,
 )
 from ttv.report.config import ReportConfig
 
@@ -114,6 +115,11 @@ def sample(**changes: Any) -> ReportData:
             TopWaste("gpu-b300-009", N2, B300, 8, NOW - 15 * H, False, 120.0, None),
         ),
         price_list=PriceList("us-east-1", datetime(2026, 11, 20, tzinfo=UTC)),
+        waste=(  # unused as above; test 20 H100 x 24 h; barely used 8 H200, 2 H100, 4 B200 x 24 h
+            WasteHours("empty", 1588.0, 40496.0, True),
+            WasteHours("not_served", 336.0, 10464.0, False),
+            WasteHours("test", 480.0, 9600.0, False),
+        ),
     )
     return replace(data, **changes)
 
@@ -135,7 +141,7 @@ def config(**changes: Any) -> ReportConfig:
         "scope": {
             "cluster_pattern": "llm|bpod",
             "test_cluster_pattern": "prep|test",
-            "test_workload_pattern": "lab|test",
+            "test_workload_names": ["lab", "test"],
         },
     }
     return ReportConfig.model_validate(raw | changes)

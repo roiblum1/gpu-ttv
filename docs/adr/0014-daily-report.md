@@ -58,7 +58,7 @@
 ## Amendment 2026-12-08 (0.9.1): test first, eight parts, every idle server
 
 - **Status:** accepted 2026-12-08 by the user, on a picture of the brief: "All of the servers that are idle ordered by price"; "Not Ready yet ... its not very clear" (the user chose to split it); "move the test to the first ... I dont care about the traffic because they are test".
-- **Test first, in both layouts.** A GPU on a test cluster (`scope.test_cluster_pattern`) or held by a workload whose namespace or name matches `scope.test_workload_pattern` is test, whatever its category, stage or reason: an empty server on a prep cluster or a lab model without traffic is non-production, never idle or to review. The unused, idle-a-day-ago, under-used and idle-server queries leave test out, so the bar's idle part still equals "idle now", and the idle cost, "Where to act" and "Models to review" count no test GPU.
+- **Test first, in both layouts.** A GPU on a test cluster (`scope.test_cluster_pattern`) or held by a workload whose namespace or name matches `scope.test_workload_pattern` (since 0.10.0 `scope.test_workload_names`) is test, whatever its category, stage or reason: an empty server on a prep cluster or a lab model without traffic is non-production, never idle or to review. The unused, idle-a-day-ago, under-used and idle-server queries leave test out, so the bar's idle part still equals "idle now", and the idle cost, "Where to act" and "Models to review" count no test GPU.
 - **The fleet bar in eight parts.** "Not ready yet" held three different things and, wrongly, ML jobs that barely use their GPUs. Now:
   - in use; non-production (`test`); idle (`empty`); too little traffic (`not_served`);
   - other workloads (`low_use`: `LOW_GPU_UTILIZATION`, ML jobs, notebooks and other pods that are not served models);
@@ -70,3 +70,20 @@
 - **Where to act lists every idle server** in a table (server, GPU type, network, GPUs, empty for, idle cost so far), most money lost first by the rule of "By GPU type", then the models to review. The cost counts from when the server became empty; "≥" marks a server already empty when first seen, whose time and cost are lower bounds. The query has no limit any more; the wall still shows its top five.
 - **Colors** for the new parts, mid-tones that survive a dark-mode repaint: yellow for other workloads, violet for being set up, slate for in repair, the light gray for no data.
 - **Evidence.** `fixture-tested`: the synthetic ledger in Postgres, the HTML and the text.
+
+## Amendment 2026-12-13 (0.10.0): unused, test and barely used GPUs by type
+
+- **Status:** accepted 2026-12-13 by the user, over five pictures of the brief.
+- **Why** (the user): the 0.9.x brief was "still too much data for the managers". The reader sits several levels above the team leader and "don't care about which server is unused he care that there is a server unused". The GPU type does matter: "If he seeing B300 unused he would throw his head into a wall"; an unused H100 is bad, but less so.
+- **The brief**, 680 px, top to bottom:
+  - Three numbers, in this order: unused (`empty`), with the change from 24 hours earlier; test (`test`); total waste (unused, test and barely used), with the 24-hour cost of all three at AWS prices. Each shows its share of the fleet. Barely used (`not_served`) is only in the table (the user: "Remove the barley used from the top").
+  - One table, by GPU type, biggest GPU first: unused, test, barely used, and total waste with its share of that type's GPUs. A Total line gives the fleet's share. Only types with something to show are listed.
+  - One line per word under the table.
+  - The footer: where the money comes from, how many GPUs have no data and are not counted, the last scan, and the dashboards link.
+- **Removed from the brief:** the headline sentence, the fleet bar and its explanations, "By network", "Where to act" with its server table, and "Models to review". No server or model is named; the dashboards have them. The wall layout is unchanged.
+- **Total waste includes test.** The user listed test GPUs, with unused GPUs, as what managers need to see, and asked for a total column that sums each row. The cost counts the same three parts (`WASTE` in `collect.py`), with the same test-first rule as the composition. Test is never counted as unused or barely used, so nothing is counted twice.
+- **Biggest GPU first** means by the memory in the type's name (`B300 288GB`, then `B200 180GB`, `H200 141GB`, `H100 80GB`). Types whose name has no size come next, then unknown models. Sorting by AWS price would have put the B300, which has no AWS price, last.
+- **Barely used is the dashboards' rule.** It covers the reasons in `scope.underutilized_reasons`, by default `NO_REAL_DEMAND` and `LOW_USE`. That means no requests in 24 hours, fewer than 1 request per GPU per hour, or under 25% of rated power (ADR-0009). A model with no requests counts as barely used, not unused: unused means nothing is running. The mail says it in plain words: "a model is loaded and holds the GPUs, but hardly anyone uses it". The rule is a floor on serving waste: it misses models that get some traffic but far less than their GPUs can serve.
+- **Test names are a list of plain words.** `scope.test_workload_names` (`report.scope.testWorkloadNames`) replaces `scope.test_workload_pattern`. A namespace or model name that contains one of the words, in any case, is test. Each word holds only letters, digits, `.`, `_` and `-`, and matches as written, never as a pattern. The chart's default is `[lab, test, lipper]`. The mail no longer prints the words; it says "a model that is marked as test". An old `testWorkloadPattern` value is refused by the chart's schema.
+- **Evidence.** `fixture-tested`: the synthetic ledger in Postgres (the waste hours, the test words), the HTML and the text.
+

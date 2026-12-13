@@ -225,6 +225,41 @@ FROM srv
 ORDER BY coalesce(gpu_hours * price, 0) DESC, gpu_hours DESC, server
 """
 
+# GPU-hours in the window of what the brief calls waste, by part, priced; the same test-first
+# CASE as COMPOSITION, so its parts match the GPUs counted now (ADR-0014, amendment 0.10.0).
+WASTE: LiteralString = """
+WITH
+snap AS (
+  SELECT s.snapshot_id
+  FROM pricing_snapshots s
+  LEFT JOIN pricing_selection sel ON sel.snapshot_id = s.snapshot_id
+  ORDER BY (sel.snapshot_id IS NOT NULL) DESC, s.publication_date DESC NULLS LAST,
+           s.captured_at DESC, s.snapshot_id DESC
+  LIMIT 1
+),
+w AS (
+  SELECT CASE WHEN i.cluster ~* %(tc)s OR coalesce(i.holder_ref, '') ~* %(tw)s THEN 'test'
+              WHEN i.category = 'IDLE' AND i.stage = 'EMPTY' THEN 'empty'
+              WHEN i.category = 'IDLE' AND i.reason_code = ANY(%(reasons)s) THEN 'not_served'
+              END AS part,
+         i.gpus * extract(epoch FROM (least(coalesce(i.ended_at, %(now)s), %(now)s)
+             - greatest(i.started_at, %(now)s - interval '24 hours'))) / 3600.0 AS gpu_hours,
+         r.per_gpu_hour_usd AS price
+  FROM capacity_intervals i
+  LEFT JOIN gpu_model_aliases ga ON ga.raw_model = i.gpu_model
+  LEFT JOIN pricing_rates r ON r.snapshot_id = (SELECT snapshot_id FROM snap)
+        AND r.gpu_model = ga.canonical
+  WHERE i.cluster ~* %(cf)s AND i.started_at <= %(now)s
+    AND coalesce(i.ended_at, %(now)s) > %(now)s - interval '24 hours'
+)
+SELECT part, sum(gpu_hours) AS gpu_hours, sum(gpu_hours * price) AS usd,
+       bool_or(price IS NULL) AS unpriced
+FROM w
+WHERE part IS NOT NULL
+GROUP BY part
+ORDER BY part
+"""
+
 PRICE_LIST: LiteralString = """
 WITH
 snap AS (
@@ -460,6 +495,24 @@ class PriceList:
 
 
 @dataclass(frozen=True)
+class WasteHours:
+    """
+    One part of the brief's waste over the window: GPU-hours and their AWS price.
+
+    Attributes:
+        part (str): `empty` (unused), `test` or `not_served` (barely used), as in `Part`.
+        gpu_hours (float): GPU-hours in the last 24 hours.
+        usd (float | None): Their AWS price; None when none is priced.
+        unpriced (bool): Some of them have no price, so `usd` is a lower bound.
+    """
+
+    part: str
+    gpu_hours: float
+    usd: float | None
+    unpriced: bool
+
+
+@dataclass(frozen=True)
 class ReportData:
     """
     Every number of one report.
@@ -478,6 +531,7 @@ class ReportData:
         health (Health | None): The last finished scan; None before the first.
         top_waste (tuple[TopWaste, ...]): Every idle empty server, costliest first.
         price_list (PriceList | None): None when no snapshot is imported.
+        waste (tuple[WasteHours, ...]): Unused, test and barely used GPU-hours in the window.
     """
 
     now: datetime
@@ -493,6 +547,7 @@ class ReportData:
     health: Health | None
     top_waste: tuple[TopWaste, ...]
     price_list: PriceList | None
+    waste: tuple[WasteHours, ...] = ()
 
 
 def _num(value: Any) -> float | None:
@@ -614,6 +669,10 @@ def collect(conn: psycopg.Connection[Any], scope: ReportScope, now: datetime) ->
         )  # fmt: skip
         listed = rows(PRICE_LIST)
         price_list = PriceList(listed[0]["region"], listed[0]["published"]) if listed else None
+        waste = tuple(
+            WasteHours(r["part"], float(r["gpu_hours"]), _num(r["usd"]), r["unpriced"])
+            for r in rows(WASTE)
+        )
     return ReportData(
         now=now,
         fleet=fleet,
@@ -628,4 +687,5 @@ def collect(conn: psycopg.Connection[Any], scope: ReportScope, now: datetime) ->
         health=health,
         top_waste=top_waste,
         price_list=price_list,
+        waste=waste,
     )

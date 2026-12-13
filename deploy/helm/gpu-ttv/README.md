@@ -129,12 +129,27 @@ grafana:
        recipients: [<recipient>@<mail-domain>]
      scope:
        clusterPattern: "llm|bpod"                 # every number is limited to these clusters
+       testWorkloadNames: [lab, test, lipper]     # a namespace or model name containing one is test
      egress: []                                   # with networkPolicy.enabled: Postgres and the mail API
    ```
 3. Preview without sending: `ttv-report --dry-run` prints the HTML (`--format text` the text) wherever this image can reach the database, with `TTV_DATABASE_URL` set and `--config` naming a copy of the `<release>-report` ConfigMap's `report.yaml`. Send once now: `oc -n gpu-ttv create job --from=cronjob/<release>-report report-test`. The pod logs `"result": "SENT-OK"` with the number of recipients accepted, never their addresses or the key.
 4. A failed run (mail API not 2xx, a rejected recipient, no database) fails the Job; OpenShift's `KubeJobFailed` alert fires. A run retries only a request that never reached the API, so it never sends two mails.
 5. Changing `report.scope` or `report.mail.recipients` takes effect at the next run after `helm upgrade`; no image build.
 6. Replacing an earlier report CronJob (for example a hand-made `ttv-daily-report`): delete it after the first good run of this one, or managers get two mails.
+
+## Upgrading from 0.9.2
+
+0.10.0 cuts the brief down to what senior managers asked for (ADR-0014, the 0.10.0 amendment). It now shows three numbers: unused, test and total waste, which is unused, test and barely used together, with its 24-hour cost. Below them is one table by GPU type, biggest GPU first, and one line per word. It no longer names any server or model; the dashboards still do. The wall layout is unchanged. The subject now reads "GPU Time-to-Value daily brief, <day>: N GPUs unused, M on test, X% of T wasted"; update any mail rule that matches the old subject.
+
+`report.scope.testWorkloadPattern` is replaced by `report.scope.testWorkloadNames`, a list of plain words, by default `[lab, test, lipper]`. If your values set the old key, rename it before `helm upgrade`; the chart's schema refuses it:
+
+```yaml
+report:
+  scope:
+    testWorkloadNames: [lab, test, lipper]   # was: testWorkloadPattern: "lab|test"
+```
+
+No migration; the metrics between the networks stay format 2.
 
 ## Upgrading from 0.9.1
 
