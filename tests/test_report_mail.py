@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from ttv.report.config import MailSettings
 from ttv.report.mail import MailError, send
-from ttv.report.render import Rendered
+from ttv.report.text import Rendered
 
 KEY = "synthetic-mail-key-never-log-me"
 URL = "https://mail-api.example.internal/mail/send"

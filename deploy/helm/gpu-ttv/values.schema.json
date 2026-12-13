@@ -128,8 +128,8 @@
         "enabled": {"type": "boolean"},
         "schedule": {"type": "string", "minLength": 9},
         "timeZone": {"type": "string", "minLength": 1},
-        "layout": {"type": "string", "enum": ["brief", "wall"]},
-        "theme": {"type": "string", "enum": ["dark", "light"]},
+        "layout": {"type": "string", "enum": ["brief"], "description": "Only brief; the wall layout was removed in 0.11.0."},
+        "theme": {"type": "string", "description": "Ignored since 0.11.0 (it colored the removed wall layout)."},
         "grafanaUrl": {"type": "string", "pattern": "^(https?://.+)?$"},
         "mail": {
           "type": "object",

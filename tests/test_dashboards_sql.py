@@ -250,7 +250,7 @@ def _seed(conn: Conn) -> Seed:
         cluster=C2, holder="vision-team/LLMInferenceService/vision", **apply_)  # fmt: skip
     _iv(conn, a["gpu-serve-09"], "UNKNOWN", "TRAFFIC_UNOBSERVED", 4, now - H, cluster=C2,
         holder="search/InferenceService/search")  # fmt: skip
-    # Machine Learning: 2 barely busy and 2 not starting, both for 24 h (96).
+    # Machine Learning: 2 with low GPU activity and 2 not starting, both for 24 h (96).
     _iv(conn, a["gpu-ml-10"], "PRODUCTIVE", "RUNAI_WORKLOAD", 4, now - 24 * H, cluster=C1,
         holder="research/PyTorchJob/pretrain")  # fmt: skip
     for reason, holder in (("LOW_GPU_UTILIZATION", "research/Notebook/notebook-ana"),
@@ -836,7 +836,7 @@ def test_wasted_now_per_team(db: tuple[Conn, Seed]) -> None:
         (16, "servers not ready · $9,624 in the period"),
         (8, "GPU software not ready · no AWS price"),  # A16s: nothing priced, never $0
         (8, "models barely used · $2,120 in the period"),
-        (4, "jobs barely busy · $960 in the period"),
+        (4, "jobs with low GPU activity · $960 in the period"),
     ]  # fmt: skip
     heads = {uid: _one(_panel(db, uid, 1)) for uid in TEAM_PAGES}
     assert heads == {
@@ -907,8 +907,8 @@ def test_reasons_in_plain_words(db: tuple[Conn, Seed]) -> None:
             ("Hardware problem", 8), ("Management controller unreachable", 0),
         ],
         "ttv-popai": [("GPU software not ready", 8), ("GPUs missing", 0)],
-        "ttv-apply": [("Barely used", 2), ("No requests", 2), ("Model not starting", 4)],
-        "ttv-ml": [("GPUs barely busy", 2), ("Job not starting", 2)],
+        "ttv-apply": [("Barely used", 4), ("Model not starting", 4)],  # with and without requests
+        "ttv-ml": [("Low GPU activity", 2), ("Job not starting", 2)],
     }  # fmt: skip
 
 
@@ -920,7 +920,7 @@ def test_team_trend_by_reason_keeps_history_as_recorded(db: tuple[Conn, Seed]) -
     assert latest["Not in a cluster yet"] == 8 and latest["Hardware problem"] == 8
     assert latest["In repair (before 25 Nov 2026)"] == 0
     assert _latest(_panel(db, "ttv-apply", 4)) == {
-        "Barely used": 2, "No requests": 2, "Model not starting": 4,
+        "Barely used": 4, "Model not starting": 4,
     }  # fmt: skip
 
 
@@ -963,12 +963,14 @@ def test_apply_lists_every_model_with_its_status(db: tuple[Conn, Seed]) -> None:
     assert rows == [
         ("vision", "vision-team", C2, 4, None, None, None, "Not starting"),
         ("legal", "llm", C1, 2, "≥ 1", "≥ 12", "about 0.25", "Barely used"),
-        ("translate", "llm", C1, 2, "0", "0", "0.00", "No requests"),
+        ("translate", "llm", C1, 2, "0", "0", "0.00", "Barely used: no requests"),
         ("search", "search", C2, 4, None, None, None, "No data"),
         ("chat", "llm", C1, 2, "120", "2,400", "50", "Busy"),
         ("summarise", "llm", C1, 2, "0", "24 in 6 h", "2.00", "Quiet this hour"),
     ]
-    wasted = sum(r[3] for r in rows if r[7] in ("Not starting", "Barely used", "No requests"))
+    wasted = sum(
+        r[3] for r in rows if r[7] in ("Not starting", "Barely used", "Barely used: no requests")
+    )
     assert wasted == _one(_panel(db, "ttv-apply", 1))[0] == 8  # the table agrees with the ledger
 
 
@@ -984,14 +986,14 @@ def test_ml_lists_every_job_with_its_status(db: tuple[Conn, Seed]) -> None:
     ]  # fmt: skip
     assert rows == [
         ("eval", "research", C1, "Run:ai", 2, None, "Not starting"),
-        ("notebook-ana", "research", C1, "Other", 2, "3%", "Barely busy"),
+        ("notebook-ana", "research", C1, "Other", 2, "3%", "Low GPU activity"),
         ("sweep", "research", C2, "Run:ai", 8, None, "No data"),
         ("batch-infer", "batch", C2, "Other", 8, "60%", "Busy"),
         ("vision-train", "team-b", C2, "Run:ai", 8, "81%", "Busy"),
         ("llama-ft", "team-a", C2, "Run:ai", 4, "75%", "Busy"),
         ("pretrain", "research", C1, "Run:ai", 4, "92%", "Busy"),
     ]
-    wasted = sum(r[4] for r in rows if r[6] in ("Not starting", "Barely busy"))
+    wasted = sum(r[4] for r in rows if r[6] in ("Not starting", "Low GPU activity"))
     assert wasted == _one(_panel(db, "ttv-ml", 1))[0] == 4
 
 
@@ -1292,12 +1294,12 @@ def test_power_columns(db: tuple[Conn, Seed]) -> None:
               for r in _panel(db, "ttv-apply", 5)}  # fmt: skip
     assert apply_ == {
         "vision": (None, "Not starting"), "legal": ("31%", "Barely used"),
-        "translate": ("12%", "No requests"), "search": (None, "No data"),
+        "translate": ("12%", "Barely used: no requests"), "search": (None, "No data"),
         "chat": ("71%", "Busy"), "summarise": ("55%", "Quiet this hour"),
     }  # fmt: skip
     jobs = {r["Job"]: (r["GPU power (peak, 6 h)"], r["Status"]) for r in _panel(db, "ttv-ml", 5)}
     assert jobs == {
-        "eval": (None, "Not starting"), "notebook-ana": ("8%", "Barely busy"),
+        "eval": (None, "Not starting"), "notebook-ana": ("8%", "Low GPU activity"),
         "sweep": (None, "No data"), "batch-infer": ("55%", "Busy"),
         "vision-train": ("66%", "Busy"), "llama-ft": ("70%", "Busy"), "pretrain": ("85%", "Busy"),
     }  # fmt: skip

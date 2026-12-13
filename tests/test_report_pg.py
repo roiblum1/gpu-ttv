@@ -24,19 +24,7 @@ from psycopg.types.json import Jsonb
 
 from conftest import DSN, MIGRATIONS
 from ttv.report import cli
-from ttv.report.collect import (
-    Fleet,
-    ModelForTest,
-    Part,
-    Power,
-    ReportData,
-    ServersOnTestCluster,
-    Stuck,
-    UnderUsed,
-    UnusedGroup,
-    WasteHours,
-    collect,
-)
+from ttv.report.collect import Fleet, Part, ReportData, WasteHours, collect
 from ttv.report.config import ReportScope
 from ttv.report.mail import Sent
 
@@ -364,23 +352,6 @@ def test_where_the_gpus_are_sums_to_the_fleet(data: ReportData) -> None:
         assert sum(p.gpus for p in data.composition if p.network == fleet.network) == fleet.gpus
 
 
-def test_unused_takes_each_servers_idle_gpus_now_not_the_sum_of_its_intervals(
-    data: ReportData,
-) -> None:
-    """The spec's trap: gpu-a2's idle stretch was split (4 then 8 GPUs); it has 8, not 12."""
-    rounded = [
-        replace(g, gpu_hours=round(g.gpu_hours, 6), usd=None if g.usd is None else round(g.usd, 6))
-        for g in data.unused
-    ]
-    assert rounded == [
-        UnusedGroup(N1, "NVIDIA B200 180GB", 8, True, 1, 8, 128.0, 1536.0, False),
-        UnusedGroup(N1, "NVIDIA H200 141GB", 8, True, 1, 8, 192.0, 1920.0, False),
-        UnusedGroup(N1, "NVIDIA H100 80GB", 0, False, 1, 0, 144.0, 720.0, False),
-        UnusedGroup(N2, "NVIDIA B300 288GB", 8, True, 1, 8, 40.0, None, True),
-    ]
-    assert all(g.gpus_per_server <= 8 for g in data.unused)
-
-
 def test_unused_today_equals_the_open_empty_intervals(
     ledger: tuple[Conn, datetime], data: ReportData
 ) -> None:
@@ -390,7 +361,7 @@ def test_unused_today_equals_the_open_empty_intervals(
         "SELECT sum(gpus) AS n FROM capacity_intervals WHERE ended_at IS NULL"
         " AND category = 'IDLE' AND stage = 'EMPTY' AND cluster ~* 'llm|bpod'"
     ).fetchall()
-    assert sum(g.total_gpus for g in data.unused if g.still_idle) == row["n"] == 24
+    assert sum(p.gpus for p in data.composition if p.part == "empty") == row["n"] == 24
 
 
 def test_idle_a_day_ago_is_unknown_before_the_ledger_had_data(
@@ -403,27 +374,8 @@ def test_idle_a_day_ago_is_unknown_before_the_ledger_had_data(
         assert collect(fresh, SCOPE, now - 7 * H).idle_day_ago is None
 
 
-def test_test_clusters_models_under_used_and_waiting(data: ReportData) -> None:
-    assert data.test_clusters == (ServersOnTestCluster(N1, PREP, "NVIDIA H100 80GB", 8, 1, 8),)
-    assert data.test_models == (
-        ModelForTest(N1, "inference/LLMInferenceService/scout", 8, True, "NVIDIA H100 80GB"),
-        ModelForTest(N1, "llm-lab/LLMInferenceService/qwen", 4, False, "NVIDIA H100 80GB"),
-        ModelForTest(N1, "test-ns/Deployment/thing", 2, False, "Unknown model"),
-    )
-    assert data.under_used == (
-        UnderUsed(N1, "legal/InferenceService/contracts", "NVIDIA H100 80GB", "NO_REAL_DEMAND", 4),
-        UnderUsed(N1, "llm/LLMInferenceService/chat", "NVIDIA H100 80GB", "LOW_USE", 4),
-    )
-    assert data.stuck == (Stuck(N2, "IN_MCE_INVENTORY", 1, 8),)
-
-
-def test_power_health_leaderboard_and_price_list(
-    ledger: tuple[Conn, datetime], data: ReportData
-) -> None:
+def test_health_and_price_list(ledger: tuple[Conn, datetime], data: ReportData) -> None:
     _, now = ledger
-    assert sorted(data.power, key=lambda p: p.network) == [
-        Power(N1, now - 5 * M, 12_000.0, 40), Power(N2, now - 5 * M, 5_000.0, 16),
-    ]  # fmt: skip
     assert data.health is not None
     assert (data.health.status, data.health.failed_sources, data.health.imported_assets) == (
         "ok",
@@ -431,12 +383,6 @@ def test_power_health_leaderboard_and_price_list(
         40,
     )
     assert data.health.finished_at == now - 3 * M
-    top = [
-        (t.server, t.gpus, round(t.gpu_hours), t.usd, t.since_lower_bound) for t in data.top_waste
-    ]
-    assert top == [("gpu-a1", 8, 384, pytest.approx(3840), False),
-                   ("gpu-a2", 8, 160, pytest.approx(1920), False),
-                   ("gpu-a4", 8, 40, None, True)]  # fmt: skip
     assert data.price_list is not None and data.price_list.region == "us-east-1"
 
 
@@ -458,24 +404,22 @@ def test_waste_hours_count_unused_test_and_barely_used_in_the_window(data: Repor
 
 
 def test_test_workload_names_are_plain_words(ledger: tuple[Conn, datetime]) -> None:
-    """A name with `-` or `.` matches as written; `qwen` alone marks the lab model test."""
+    """A name with `-` or `.` matches as written; `contracts` alone makes that model test."""
     _, now = ledger
-    scope = SCOPE.model_copy(update={"test_workload_names": ["no.such-name", "qwen"]})
-    assert scope.test_workload_pattern == r"no\.such\-name|qwen"
+    scope = SCOPE.model_copy(update={"test_workload_names": ["no.such-name", "contracts"]})
+    assert scope.test_workload_pattern == r"no\.such\-name|contracts"
     with psycopg.connect(DSN or "", autocommit=True) as fresh:
-        models = collect(fresh, scope, now).test_models
-    assert [m.workload for m in models] == [
-        "inference/LLMInferenceService/scout",
-        "llm-lab/LLMInferenceService/qwen",
-    ]
+        got = collect(fresh, scope, now)
+    h100 = CANONICAL[H100][0]
+    assert {Part(N1, h100, "test", 12), Part(N1, h100, "not_served", 4)} <= set(got.composition)
     for bad in (["lab|test"], [".*"], [""], []):
         with pytest.raises(ValueError):
             ReportScope.model_validate(SCOPE.model_dump() | {"test_workload_names": bad})
 
 
-def test_test_comes_first_and_every_idle_server_is_listed(ledger: tuple[Conn, datetime]) -> None:
+def test_test_comes_first(ledger: tuple[Conn, datetime]) -> None:
     """
-    The user: test GPUs are test whatever they do, never idle or to review; all idle servers.
+    The user: test GPUs are test whatever they do, never unused or barely used.
 
     gpu-t1 is empty on the prep cluster and gpu-t2 holds a lab model with low use: both test.
     gpu-t3 is an ML job barely using its GPUs, gpu-t4 in maintenance, gpu-t5..t7 empty H200s.
@@ -512,13 +456,11 @@ def test_test_comes_first_and_every_idle_server_is_listed(ledger: tuple[Conn, da
     parts = {Part(N1, h200, "test", 8), Part(N1, h100, "test", 12), Part(N1, h100, "low_use", 8),
              Part(N1, b200, "repair", 8), Part(N1, h200, "empty", 32)}  # fmt: skip
     assert parts <= set(got.composition)
-    assert [(t.server, t.usd and round(t.usd)) for t in got.top_waste] == [
-        ("gpu-a1", 3840), ("gpu-t7", 2400), ("gpu-a2", 1920), ("gpu-t6", 1600), ("gpu-t5", 800),
-        ("gpu-a4", None),
-    ]  # fmt: skip
-    assert sum(g.total_gpus for g in got.unused if g.still_idle) == 48  # 24 + t5..t7, not t1
+    assert sum(p.gpus for p in got.composition if p.part == "empty") == 48  # 24 + t5..t7, not t1
     assert got.idle_day_ago == 24  # gpu-a1, gpu-a3 and gpu-t7; not gpu-t1 on the prep cluster
-    assert "llm-lab/LLMInferenceService/qwen" not in {u.workload for u in got.under_used}
+    assert not [
+        p for p in got.composition if p.part == "not_served" and p.model == h100 and p.gpus > 8
+    ]  # the lab model (t2) is test, not barely used
 
 
 @pytest.fixture
@@ -530,14 +472,12 @@ def restore_logging() -> Iterator[None]:
     structlog.reset_defaults()
 
 
-def _settings(tmp_path: Path, *, mail: bool, layout: str | None = None) -> Path:
+def _settings(tmp_path: Path, *, mail: bool) -> Path:
     raw: dict[str, Any] = {
         "networks": [N1, N2],
         "scope": {"cluster_pattern": "llm|bpod", "test_cluster_pattern": "prep|test",
                   "test_workload_names": ["lab", "test"]},
     }  # fmt: skip
-    if layout:
-        raw["layout"] = layout
     if mail:
         key = tmp_path / "api-key"
         key.write_text("synthetic-mail-key-never-log-me\n")
@@ -573,24 +513,6 @@ def test_dry_run_prints_the_brief_and_sends_nothing(
     assert "gpu-a1" not in out and "contracts" not in out  # no server or model names
     events = [json.loads(line) for line in err.splitlines()]
     assert events[0]["event"] == "report.rendered" and events[0]["layout"] == "brief"
-
-
-@pytest.mark.usefixtures("ledger", "restore_logging")
-def test_dry_run_prints_the_wall_and_sends_nothing(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(cli, "send", lambda *_a, **_k: pytest.fail("a dry run must not send"))
-    settings = _settings(tmp_path, mail=False, layout="wall")
-    args = ["--dry-run", "--format", "text", "--config", str(settings)]
-    assert cli.main([*args, "--database-url", DSN or ""]) == 0
-    out, err = capsys.readouterr()
-    assert "16 GPUs with nothing running clearly unused" in out
-    assert "8 GPUs with nothing running clearly unused" in out
-    assert "ocp4-llm-prep — 1 server of 8\u00d7 H100 80GB" in out
-    assert "14 GPUs for test" in out  # 8 on llm-prep + qwen 4 + thing 2; scout's 8 once
-    events = [json.loads(line) for line in err.splitlines()]
-    assert [e["event"] for e in events] == ["report.rendered", "report.dry_run"]
-    assert events[0]["unused_gpus"] == 24 and events[0]["fleet_gpus"] == 56
 
 
 @pytest.mark.usefixtures("ledger", "restore_logging")

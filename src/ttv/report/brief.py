@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 
 from ttv.report.collect import ReportData
 from ttv.report.config import ReportConfig
-from ttv.report.render import (
+from ttv.report.text import (
     FONT,
     Rendered,
     card,

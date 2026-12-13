@@ -18,7 +18,7 @@ from typing import Any
 import httpx
 
 from ttv.report.config import MailSettings
-from ttv.report.render import Rendered
+from ttv.report.text import Rendered
 
 
 class MailError(RuntimeError):

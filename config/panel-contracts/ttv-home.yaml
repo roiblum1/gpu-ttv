@@ -432,7 +432,7 @@ panels:
   drilldown: ttv-ml
   action: Open the Machine Learning page.
   fixture: tests/test_dashboards_sql.py
-  expected: 4 GPUs; label 'jobs barely busy · $960 in the period'.
+  expected: 4 GPUs; label 'jobs with low GPU activity · $960 in the period'.
 - id: 10
   title: GPUs wasted over time, by team
   question: E03

@@ -99,7 +99,6 @@ helm template gpu-ttv deploy/helm/gpu-ttv -f values.yaml          # review what 
 - [`deploy/helm/gpu-ttv/`](deploy/helm/gpu-ttv/README.md): the engine chart. It starts in dry run, and its values never hold a secret.
 - [`deploy/gpu-cluster-rbac/`](deploy/gpu-cluster-rbac/README.md): read-only access on each target cluster, with CRD kinds discovered per cluster.
 - [`offline/`](offline/README.md): installing from a GitHub release (image and charts), or an air-gapped bundle you build, through import, install, upgrade and rollback, with the network flows.
-- [`docs/research/`](docs/research/): outside evidence behind the rules, with sources and dates, such as the 2026 review of the "barely used" rule.
 - [`docs/dry-run-review.md`](docs/dry-run-review.md): the at-least-one-day dry run, the go/no-go criteria and the change that enables ledger writes.
 
 Installing into a cluster is always the user's step.
@@ -153,6 +152,7 @@ tests/              unit, fixture and Postgres tests
 - [`docs/discovery.md`](docs/discovery.md): verified source facts, user decisions, contradictions and open questions.
 - [`docs/discovery-probes.md`](docs/discovery-probes.md): read-only probe runbooks for the air-gapped production environment.
 - [`docs/adr/`](docs/adr/): architecture, classification, pricing, delivery-clock, alerting and deployment decisions, and the removal of the DC stage and the profile-less collector (ADR-0008, which supersedes ADR-0004).
+- [`docs/glossary.md`](docs/glossary.md): one word per GPU state (unused, test, barely used, low GPU activity), the same in the mail and on the dashboards.
 - [`docs/research/`](docs/research/): outside evidence behind the rules, with sources and dates, such as the 2026 review of the "barely used" rule.
 - [`docs/dry-run-review.md`](docs/dry-run-review.md): the §20.6 dry-run review that gates ledger writes (§20.12).
 - [`offline/README.md`](offline/README.md): air-gapped delivery and install.

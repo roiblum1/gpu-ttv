@@ -6,8 +6,8 @@ policy_version: "2026-11-26.1"
 #   PROVISIONING      in server-scan, not yet a working node in a target cluster
 #   GPU_PLATFORM      a node in the cluster whose GPUs can't be used yet
 #   EMPTY             healthy, ready GPUs with nothing running on them
-#   SERVING           served vLLM models with too few requests, or not starting
-#   MACHINE_LEARNING  Run:ai and every other workload whose GPUs are barely busy, or not starting
+#   SERVING           served vLLM models that are barely used, or not starting
+#   MACHINE_LEARNING  Run:ai and every other workload with low GPU activity, or not starting
 teams:
   PROVISIONING: Redbull
   GPU_PLATFORM: POPAI

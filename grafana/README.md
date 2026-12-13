@@ -78,15 +78,15 @@ These rules keep the pages readable for people who are not technical. A page tha
 | PROVISIONING (Redbull) | NOT_IN_CLUSTER, IN_MCE_INVENTORY, NODE_NOT_READY, NODE_UNSCHEDULABLE, HARDWARE_CRITICAL, BMC_UNREACHABLE | Not in a cluster yet; Waiting in cluster inventory; Node not ready; Node switched off for scheduling; Hardware problem; Management controller unreachable |
 | GPU_PLATFORM (POPAI) | GPU_PLATFORM_NOT_READY, GPU_MISSING | GPU software not ready; GPUs missing |
 | EMPTY (Samurai) | NO_WORKLOAD | Empty: nothing running on it |
-| SERVING (Apply) | LOW_USE, NO_REAL_DEMAND, MODEL_NOT_READY | Barely used; No requests; Model not starting |
-| MACHINE_LEARNING (Machine Learning) | LOW_GPU_UTILIZATION, WORKLOAD_NOT_READY | GPUs barely busy; Job not starting |
+| SERVING (Apply) | LOW_USE, NO_REAL_DEMAND, MODEL_NOT_READY | Barely used (both LOW_USE and NO_REAL_DEMAND); Model not starting |
+| MACHINE_LEARNING (Machine Learning) | LOW_GPU_UTILIZATION, WORKLOAD_NOT_READY | Low GPU activity; Job not starting |
 | history (policies before ADR-0009) | MAINTENANCE, OTHER_WORKLOAD as IDLE | In repair (before 25 Nov 2026); Other workload (before 25 Nov 2026) |
 | no data (UNKNOWN, no stage) | POWER_WITHOUT_POD | Drawing power, no pod |
 | any other idle reason | | Other reason |
 
 Where every GPU is now: PRODUCTIVE is "In use", IDLE "Wasted", NOT_CHARGED/MAINTENANCE "In repair", UNKNOWN "No data", NOT_CHARGED/OUTSIDE_TARGET_CLUSTERS "Not measured", any other NOT_CHARGED "Excluded".
 
-Statuses on the Apply table: "Busy" (in use, requests in the last hour), "Quiet this hour" (in use, none in the last hour), "In use" (in use, last hour not read), "Barely used", "No requests", "Not starting", "No data". On the Machine Learning table: "Busy", "Barely busy", "Not starting", "No data".
+Statuses on the Apply table: "Busy" (in use, requests in the last hour), "Quiet this hour" (in use, none in the last hour), "In use" (in use, last hour not read), "Barely used" (LOW_USE), "Barely used: no requests" (NO_REAL_DEMAND), "Not starting", "No data". On the Machine Learning table: "Busy", "Low GPU activity", "Not starting", "No data". Every word is defined once in [`docs/glossary.md`](../docs/glossary.md).
 
 ## Reading the pages
 

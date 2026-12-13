@@ -122,7 +122,6 @@ grafana:
    report:
      enabled: true
      grafanaUrl: https://<grafana-host>          # the footer's dashboards link
-     layout: brief                               # one page for senior managers; wall: the server wall
      mail:
        url: https://<mail-api-host>/mail/send
        from: <registered-sender>@<mail-domain>    # the sender the API key is registered with

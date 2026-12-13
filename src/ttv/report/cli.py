@@ -1,8 +1,8 @@
 """
 `ttv-report`: the daily manager report from the ledger, by mail (ADR-0014).
 
-One run reads the ledger in a read-only transaction, renders the report (the one-page brief, or
-the server wall with `layout: wall`) and sends one mail.
+One run reads the ledger in a read-only transaction, renders the one-page brief and sends one
+mail.
 `--dry-run` prints the HTML (or `--format text`) to stdout instead and needs no mail settings.
 Exit codes: 0 sent (or printed), 1 database or mail failure, 2 bad settings.
 """
@@ -25,7 +25,6 @@ from ttv.report.brief import render_brief
 from ttv.report.collect import collect
 from ttv.report.config import load_report_config
 from ttv.report.mail import MailError, send
-from ttv.report.render import render
 
 DEFAULT_CONFIG = Path("/etc/ttv/report/report.yaml")
 STATEMENT_TIMEOUT = "120s"
@@ -107,18 +106,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     except psycopg.Error as exc:
         first = str(exc).splitlines()[0] if str(exc) else ""
         return _fail("report.database_failed", 1, error=f"{type(exc).__name__}: {first}")
-    report = (render_brief if config.layout == "brief" else render)(data, config)
-    idle = [g for g in data.unused if g.still_idle]
+    report = render_brief(data, config)
+    gpus = {part: sum(p.gpus for p in data.composition if p.part == part)
+            for part in ("empty", "test", "not_served")}  # fmt: skip
     log.info(
         "report.rendered",
         subject=report.subject,
-        layout=config.layout,
+        layout="brief",
         clusters=config.scope.cluster_pattern,
         fleet_gpus=sum(f.gpus for f in data.fleet),
-        unused_gpus=sum(g.total_gpus for g in idle),
-        unused_gpu_hours=round(sum(g.gpu_hours for g in data.unused), 1),
-        test_models=len({(m.network, m.workload) for m in data.test_models}),
-        under_used=len({(u.network, u.workload) for u in data.under_used}),
+        unused_gpus=gpus["empty"],
+        test_gpus=gpus["test"],
+        barely_used_gpus=gpus["not_served"],
+        waste_gpu_hours=round(sum(w.gpu_hours for w in data.waste), 1),
         scan_id=data.health.scan_id if data.health else None,
         html_bytes=len(report.html.encode()),
     )

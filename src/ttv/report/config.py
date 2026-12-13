@@ -163,11 +163,9 @@ class ReportConfig(BaseModel):
 
     Attributes:
         timezone (str): Dates and times in the mail.
-        layout (Literal["brief", "wall"]): `brief`, one page for senior managers, or `wall`, the
-            server wall per network.
-        theme (Literal["dark", "light"]): The wall layout's colors; the brief has one light
-            design that each client's dark mode repaints.
-        networks (list[str]): Network order: the first is drawn blue, the second orange.
+        layout (Literal["brief"]): Only `brief`, the one page for senior managers; the wall
+            layout was removed in 0.11.0 (ADR-0014).
+        networks (list[str]): The networks, in the order the mail names them.
         grafana_url (str | None): Grafana's base URL, for the footer link.
         scope (ReportScope): What the report covers.
         mail (MailSettings | None): Where it goes; needed unless `--dry-run`.
@@ -176,8 +174,7 @@ class ReportConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     timezone: str = "Asia/Jerusalem"
-    layout: Literal["brief", "wall"] = "brief"
-    theme: Literal["dark", "light"] = "dark"
+    layout: Literal["brief"] = "brief"
     networks: list[str] = Field(default_factory=list)
     grafana_url: str | None = Field(default=None, pattern=r"^https?://")
     scope: ReportScope

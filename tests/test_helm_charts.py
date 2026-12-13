@@ -612,7 +612,7 @@ def test_the_report_settings_load_and_name_the_mounted_files(
     raw = yaml.safe_load(config_map_file(full_docs, "-report", "report.yaml"))
     settings = ReportConfig.model_validate(raw)
     assert settings.networks == ["network1", "network2"]
-    assert (settings.layout, settings.theme) == ("brief", "dark")
+    assert settings.layout == "brief" and "theme" not in raw and "layout" not in raw
     assert settings.scope.cluster_pattern == "llm|bpod" and settings.scope.clusters == "llm / bpod"
     assert settings.scope.test_workload_names == ["lab", "test", "lipper"]
     assert settings.mail is not None
@@ -626,9 +626,9 @@ def test_the_report_settings_load_and_name_the_mounted_files(
 def test_changing_the_scope_or_recipients_needs_no_new_image() -> None:
     docs = render(CHART, "-f", str(FULL_VALUES), "--set", "report.scope.clusterPattern=gpu-prod",
                   "--set", "report.mail.recipients={x@example.internal}",
-                  "--set", "report.layout=wall")  # fmt: skip
+                  "--set", "report.theme=light")  # fmt: skip
     raw = yaml.safe_load(config_map_file(docs, "-report", "report.yaml"))
-    assert raw["layout"] == "wall"
+    assert "theme" not in raw  # a 0.10 values file with a theme still installs; it is ignored
     assert raw["scope"]["cluster_pattern"] == "gpu-prod"
     assert raw["mail"]["recipients"] == ["x@example.internal"]
 
@@ -656,6 +656,7 @@ def test_the_report_pod_takes_no_connections_and_egress_adds_dns(
         (["--set", "report.mail.apiKeySecret="], "apiKeySecret"),
         (["--set", "report.scope.testWorkloadPattern=lab"], "testWorkloadPattern"),
         (["--set-json", 'report.scope.testWorkloadNames=["lab|test"]'], "testWorkloadNames"),
+        (["--set", "report.layout=wall"], "report/layout"),
     ],
     ids=[
         "no-database",
@@ -665,6 +666,7 @@ def test_the_report_pod_takes_no_connections_and_egress_adds_dns(
         "no-key-secret",
         "old-pattern-key",
         "a-pattern-not-a-word",
+        "the-removed-wall",
     ],
 )
 def test_an_incomplete_report_is_refused(change: list[str], message: str) -> None:

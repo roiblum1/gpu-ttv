@@ -1,4 +1,4 @@
-"""The daily brief (ADR-0014, brief layout, 0.10.0): unused, test and total waste, by GPU type."""
+"""The daily brief (ADR-0014, 0.10.0): unused, test and total waste, by GPU type."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import pytest
 from report_sample import B200, B300, H100, H200, L40S, N1, N2, NOW, H, config, sample
 from ttv.report.brief import WIDTH, render_brief, usd_short
 from ttv.report.collect import Part, WasteHours
-from ttv.report.render import html_to_text
+from ttv.report.text import html_to_text
 
 
 def lines(**changes: object) -> list[str]:
@@ -154,7 +154,7 @@ def test_one_gpu_without_data_reads_as_one() -> None:
 
 def test_unknown_is_never_zero() -> None:
     """No fleet, no scan: the brief says so instead of showing zeros."""
-    data = sample(fleet=(), composition=(), unused=(), under_used=(), top_waste=(), health=None,
+    data = sample(fleet=(), composition=(), health=None,
                   idle_day_ago=None, waste=())  # fmt: skip
     out = render_brief(data, config())
     assert out.subject.endswith(": no data")

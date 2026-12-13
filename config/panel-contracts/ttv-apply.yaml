@@ -133,7 +133,7 @@ panels:
   drilldown: null
   action: null
   fixture: tests/test_dashboards_sql.py
-  expected: Barely used 2, No requests 2, Model not starting 4.
+  expected: Barely used 4 (2 with no requests, 2 with few), Model not starting 4.
 - id: 4
   title: Wasted GPUs over time, by reason
   question: E03
@@ -319,6 +319,5 @@ panels:
   drilldown: null
   action: Ask the model's owner to scale it down or fix it.
   fixture: tests/test_dashboards_sql.py
-  expected: '6 models: vision (Not starting, $960 a day), legal (Barely used, ≥ 12, $480), translate (No
-    requests, $480), search (No data), chat (Busy), summarise (Quiet this hour, ''24 in 6 h''). Network:
+  expected: '6 models: vision (Not starting, $960 a day), legal (Barely used, ≥ 12, $480), translate (Barely used: no requests, $480), search (No data), chat (Busy), summarise (Quiet this hour, ''24 in 6 h''). Network:
     network1 on site1''s cluster, network2 on site2''s.'

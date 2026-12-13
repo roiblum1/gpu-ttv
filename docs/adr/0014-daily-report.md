@@ -2,7 +2,7 @@
 
 - **Status:** accepted 2026-12-07 by the user.
 - **Context:** the user built a prototype in the air-gapped network (a script and a CronJob, `ttv-daily-report`) and asked for it in the project, from a written spec; the prototype's code could not be brought out, so this is built from the spec alone and its numbers follow the spec's SQL. While reviewing a preview the user asked for three changes, recorded below.
-- **Code:** `src/ttv/report/` (`config.py`, `collect.py`, `render.py` (the wall), `brief.py` (the brief), `mail.py`, `cli.py`; the `ttv-report` command), `deploy/helm/gpu-ttv/templates/report.yaml`, `deploy/helm/gpu-ttv/templates/_helpers.tpl` (`gpu-ttv.reportFile`, checks), `values.yaml` (`report`). Tests: `tests/test_report_render.py`, `tests/test_report_brief.py`, `tests/test_report_mail.py`, `tests/test_report_pg.py`, `tests/test_helm_charts.py`.
+- **Code:** `src/ttv/report/` (`config.py`, `collect.py`, `brief.py` (the brief), `text.py` (words, numbers, the text copy), `mail.py`, `cli.py`; the `ttv-report` command), `deploy/helm/gpu-ttv/templates/report.yaml`, `deploy/helm/gpu-ttv/templates/_helpers.tpl` (`gpu-ttv.reportFile`, checks), `values.yaml` (`report`). Tests: `tests/test_report_brief.py`, `tests/test_report_mail.py`, `tests/test_report_pg.py`, `tests/test_helm_charts.py`.
 
 ## Decision
 
@@ -86,4 +86,12 @@
 - **Barely used is the dashboards' rule.** It covers the reasons in `scope.underutilized_reasons`, by default `NO_REAL_DEMAND` and `LOW_USE`. That means no requests in 24 hours, fewer than 1 request per GPU per hour, or under 25% of rated power (ADR-0009). A model with no requests counts as barely used, not unused: unused means nothing is running. The mail says it in plain words: "a model is loaded and holds the GPUs, but hardly anyone uses it". The rule is a floor on serving waste: it misses models that get some traffic but far less than their GPUs can serve ([evidence review](../research/barely-used-rule/README.md)).
 - **Test names are a list of plain words.** `scope.test_workload_names` (`report.scope.testWorkloadNames`) replaces `scope.test_workload_pattern`. A namespace or model name that contains one of the words, in any case, is test. Each word holds only letters, digits, `.`, `_` and `-`, and matches as written, never as a pattern. The chart's default is `[lab, test, lipper]`. The mail no longer prints the words; it says "a model that is marked as test". An old `testWorkloadPattern` value is refused by the chart's schema.
 - **Evidence.** `fixture-tested`: the synthetic ledger in Postgres (the waste hours, the test words), the HTML and the text.
+
+## Amendment 2026-12-13 (0.11.0): the wall layout is removed
+
+- **Status:** accepted 2026-12-13 by the user: "Remove the wall please".
+- **Why:** nobody received it; the default has been the brief since 0.9.0. It was a second place where the words for the same GPUs could drift apart, and about 1,400 lines of code.
+- **What went:** `render.py` and its tests; the queries and data only the wall read (unused server groups, test clusters and models, under-used workloads, waiting servers, power, the idle-server leaderboard). The helpers the brief keeps are in `text.py`.
+- **Settings:** `layout` accepts only `brief`; `report.layout: wall` is refused by the chart's schema. `report.theme` is accepted and ignored, so an older values file still installs.
+- The Decision section above and the 0.9.1 amendment describe the wall as it was; they are history.
 

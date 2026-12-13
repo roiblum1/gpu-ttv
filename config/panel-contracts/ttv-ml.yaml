@@ -133,7 +133,7 @@ panels:
   drilldown: null
   action: null
   fixture: tests/test_dashboards_sql.py
-  expected: GPUs barely busy 2, Job not starting 2.
+  expected: Low GPU activity 2, Job not starting 2.
 - id: 4
   title: Wasted GPUs over time, by reason
   question: E03
@@ -317,6 +317,6 @@ panels:
   drilldown: null
   action: Ask the job's owner to scale it down or fix it.
   fixture: tests/test_dashboards_sql.py
-  expected: '7 jobs: eval (Not starting, $480 a day), notebook-ana (Barely busy, 3%, $480), sweep (No
+  expected: '7 jobs: eval (Not starting, $480 a day), notebook-ana (Low GPU activity, 3%, $480), sweep (No
     data, ''H200 141GB, RTX X9''), then the busy ones. Network: network1 on site1''s cluster, network2
     on site2''s.'
