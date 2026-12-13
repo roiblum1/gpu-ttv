@@ -64,3 +64,20 @@ Asked follow-up questions, the user chose:
 
 - **I1:** the five stage objectives (Redbull 2 d, POPAI 1 d, Samurai 1 d, Apply 7 d, Machine Learning 1 d) are provisional; the manager pages show waste, not overdue time.
 - **I2:** 1 request per GPU per hour, 5% busy for 6 h, and 25% of rated power are this ADR's choices; change them in the policy.
+
+## Evidence review 2026-12-13
+
+- **Status:** recorded, not a decision. The rules above are unchanged.
+- **The review:** [`docs/research/barely-used-rule-evidence-2026.md`](../research/barely-used-rule-evidence-2026.md), written from 2025–2026 public sources, each labelled and dated.
+- **Traffic branch:** supported. Every serving stack and platform checked decides "idle" from requests, concurrency or a queue, never from power. Sizing guides and the FinOps Foundation treat "the model cannot consume the whole server" as a reason to give it fewer GPUs or share them, not as an exemption.
+- **Power branch:** refuted as a verdict. With a model loaded and no requests, a GPU already draws 17–31% of its rating. The 25% line cannot fire on an L40S, almost never fires on a B200, and can flag an H200 that is serving all day. The rating is also read from the requested power limit, not the enforced one.
+- **Leniency:** 1 request per GPU per hour is about 500 to 1,000,000 times below what one current GPU serves at a published latency target. The 24-hour window is 24 times the common one-hour idle timer.
+- **Proposed, not adopted:**
+  1. count zero traffic per hour;
+  2. drop power as a reason;
+  3. count only completed requests;
+  4. judge use above zero against measured capacity in tokens;
+  5. show GPUs held for availability as their own line.
+
+  Each needs a new `policy_version`, a dry run and the user's approval.
+
