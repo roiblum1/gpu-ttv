@@ -543,3 +543,25 @@ def test_sum_metric_leaves_out_the_excluded_finish_reasons() -> None:
     assert sum_metric(VLLM_METRICS, METRIC, frozenset({"abort", "error"})) == (VLLM_TOTAL - 4, None)
     only_failed = 'vllm:request_success_total{finished_reason="abort"} 9.0\n'
     assert sum_metric(only_failed, METRIC, frozenset({"abort"})) == (0.0, None)  # read, not absent
+
+
+async def test_output_tokens_come_from_the_same_page(
+    fake: FakeApi, conn: ClusterConnection
+) -> None:
+    """0.12.0: one GET gives both counters; a page without the token counter still counts."""
+    tokens = (
+        "# TYPE vllm:generation_tokens_total counter\n"
+        'vllm:generation_tokens_total{engine="0",model_name="qwen-tiny"} 9000.0\n'
+        'vllm:generation_tokens_total{engine="0",model_name="qwen-tiny-lora"} 250.0\n'
+    )
+    other = MetricsTarget(NS, "qwen-tiny-kserve-84fd6f5c76-zzzzz", 8000)
+    fake.serve(QWEN, text(VLLM_METRICS + tokens))
+    fake.serve(other, text(VLLM_METRICS))
+    async with PodMetricsSource(
+        conn, metric=METRIC, timeout_seconds=5, token_metric="vllm:generation_tokens_total",
+        transport=httpx.MockTransport(fake.handler),
+    ) as src:  # fmt: skip
+        result = await src.fetch([QWEN, other])
+    assert result.values == {(NS, POD): VLLM_TOTAL, (NS, other.pod): VLLM_TOTAL}
+    assert result.tokens == {(NS, POD): 9250.0}
+    assert len(fake.requests) == 2  # one GET per pod

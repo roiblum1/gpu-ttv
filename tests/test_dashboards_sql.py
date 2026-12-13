@@ -447,6 +447,8 @@ def _seed_workloads(conn: Conn, now: datetime) -> None:
         requests_window=2400.0,
         requests_recent=120.0,
         requests_per_gpu_hour=50.0,
+        tokens_window=1_234_567.0,
+        tokens_complete=True,
         **full,
     )
     w(
@@ -459,6 +461,8 @@ def _seed_workloads(conn: Conn, now: datetime) -> None:
         requests_window=24.0,
         requests_recent=0.0,
         requests_per_gpu_hour=2.0,
+        tokens_window=4800.0,
+        tokens_complete=False,
         **{**full, "window_hours": 6.0},
     )  # a model started 6 h ago: its window is its age
     w(
@@ -560,6 +564,16 @@ def _seed_workloads(conn: Conn, now: datetime) -> None:
         **busy,
     )
     w(C1, "misc/Pod/orphan", "HOLDER_UNRESOLVED", "UNKNOWN", "unresolved", 1)
+    # The hourly history (0.12.0): chat's last two full hours, translate's empty one.
+    hour = now.replace(minute=0, second=0, microsecond=0)
+    chat, translate = "llm/LLMInferenceService/chat", "llm/LLMInferenceService/translate"
+    for holder, start, requests in ((chat, hour - 2 * H, 40.0), (chat, hour - H, 30.0),
+                                    (translate, hour - H, 0.0)):  # fmt: skip
+        conn.execute(
+            "INSERT INTO serving_hourly (cluster, holder_ref, hour, requests, tokens, gpus,"
+            " complete, updated_at) VALUES (%s, %s, %s, %s, NULL, 2, true, %s)",
+            (C1, holder, start, requests, now),
+        )
     # GPU power as a share of rated power: 24 h and work-time averages for served models (the
     # page shows work time), 6 h peak for jobs.
     for holder, column, share in (
@@ -950,8 +964,8 @@ def test_team_tables_mark_lower_bounds(db: tuple[Conn, Seed]) -> None:
 
 def test_apply_lists_every_model_with_its_status(db: tuple[Conn, Seed]) -> None:
     """Waste first, then no data, then in use; incomplete counts read '≥', their rate 'about'."""
-    cols = ("Model", "Namespace", "Cluster", "GPUs", "Requests, last hour",
-            "Requests, last 24 h", "Requests per GPU per hour", "Status")  # fmt: skip
+    cols = ("Model", "Namespace", "Cluster", "GPUs", "Requests, last 24 h",
+            "Requests per GPU per hour", "Output tokens, last 24 h", "Status")  # fmt: skip
     table = _panel(db, "ttv-apply", 5)
     rows = [tuple(r[c] for c in cols) for r in table]
     # GPUs x $10 x 24 on wasted rows only; blank on models in use or with no data.
@@ -962,16 +976,24 @@ def test_apply_lists_every_model_with_its_status(db: tuple[Conn, Seed]) -> None:
     ]  # fmt: skip
     assert rows == [
         ("vision", "vision-team", C2, 4, None, None, None, "Not starting"),
-        ("legal", "llm", C1, 2, "≥ 1", "≥ 12", "about 0.25", "Barely used"),
-        ("translate", "llm", C1, 2, "0", "0", "0.00", "Barely used: no requests"),
+        ("legal", "llm", C1, 2, "≥ 12", "about 0.25", None, "Barely used"),
+        ("translate", "llm", C1, 2, "0", "0.00", None, "Barely used"),
         ("search", "search", C2, 4, None, None, None, "No data"),
-        ("chat", "llm", C1, 2, "120", "2,400", "50", "Busy"),
-        ("summarise", "llm", C1, 2, "0", "24 in 6 h", "2.00", "Quiet this hour"),
+        ("chat", "llm", C1, 2, "2,400", "50", "1.2M", "Busy"),
+        ("summarise", "llm", C1, 2, "24 in 6 h", "2.00", "≥ 4.8K", "Quiet this hour"),
     ]
-    wasted = sum(
-        r[3] for r in rows if r[7] in ("Not starting", "Barely used", "Barely used: no requests")
-    )
+    wasted = sum(r[3] for r in rows if r[7] in ("Not starting", "Barely used"))
     assert wasted == _one(_panel(db, "ttv-apply", 1))[0] == 8  # the table agrees with the ledger
+
+
+def test_apply_shows_requests_per_hour_by_model(db: tuple[Conn, Seed]) -> None:
+    """0.12.0: one series per model from the hourly history; an hour at zero is a 0, not a gap."""
+    _, seed = db
+    hour = seed.now.replace(minute=0, second=0, microsecond=0)
+    got = {(r["metric"], r["time"]): r["value"] for r in _panel(db, "ttv-apply", 8)}
+    assert got == {
+        ("chat", hour - 2 * H): 40.0, ("chat", hour - H): 30.0, ("translate", hour - H): 0.0,
+    }  # fmt: skip
 
 
 def test_ml_lists_every_job_with_its_status(db: tuple[Conn, Seed]) -> None:
@@ -1104,7 +1126,8 @@ def test_before_the_first_scan_nothing_reads_zero(db: tuple[Conn, Seed]) -> None
     conn, seed = db
     with conn.transaction(force_rollback=True):
         conn.execute("DELETE FROM workloads_now; DELETE FROM capacity_intervals;"
-                     " DELETE FROM scan_runs; DELETE FROM gpu_power_samples")  # fmt: skip
+                     " DELETE FROM scan_runs; DELETE FROM gpu_power_samples;"
+                     " DELETE FROM serving_hourly")  # fmt: skip
         for query in QUERIES:
             ctx = _context(query, *time_range(DASHBOARDS[query.dashboard], seed.now))
             sql = render(query.sql, _with_variables(conn, query.dashboard, ctx, {}))
@@ -1294,7 +1317,7 @@ def test_power_columns(db: tuple[Conn, Seed]) -> None:
               for r in _panel(db, "ttv-apply", 5)}  # fmt: skip
     assert apply_ == {
         "vision": (None, "Not starting"), "legal": ("31%", "Barely used"),
-        "translate": ("12%", "Barely used: no requests"), "search": (None, "No data"),
+        "translate": ("12%", "Barely used"), "search": (None, "No data"),
         "chat": ("71%", "Busy"), "summarise": ("55%", "Quiet this hour"),
     }  # fmt: skip
     jobs = {r["Job"]: (r["GPU power (peak, 6 h)"], r["Status"]) for r in _panel(db, "ttv-ml", 5)}

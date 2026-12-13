@@ -76,10 +76,13 @@ class FakeThanos:
 class FakePodMetrics:
     """vLLM pod-metrics source answering from a script of counter values; the last repeats."""
 
-    def __init__(self, *answers: dict[str, float], denied: bool = False) -> None:
-        """Store the script (pod name → counter value)."""
+    def __init__(
+        self, *answers: dict[str, float], denied: bool = False, tokens_each: float | None = None
+    ) -> None:
+        """Store the script (pod name → counter value); `tokens_each` tokens per request."""
         self.answers = list(answers)
         self.denied = denied
+        self.tokens_each = tokens_each
         self.targets: list[list[MetricsTarget]] = []
 
     async def fetch(self, targets: Sequence[MetricsTarget]) -> PodMetricsRead:
@@ -88,7 +91,9 @@ class FakePodMetrics:
         answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
         values = {(t.namespace, t.pod): answer[t.pod] for t in targets if t.pod in answer}
         failed = {(t.namespace, t.pod): "http_403" for t in targets if t.pod not in answer}
-        return PodMetricsRead(values=values, failed=failed, permission_denied=self.denied)
+        each = self.tokens_each
+        tokens = {} if each is None else {k: v * each for k, v in values.items()}
+        return PodMetricsRead(values, failed, self.denied, tokens)
 
     async def aclose(self) -> None:
         """Nothing to release."""
@@ -318,6 +323,36 @@ async def test_model_requests_come_from_its_pods_and_survive_an_engine_restart(
     assert (row["requests_window"], row["requests_recent"]) == (70.0, 10.0)
     count = await rows(store, "SELECT count(*) AS n FROM serving_counter_samples")
     assert count == [{"n": 3}]
+
+
+async def test_tokens_and_the_hourly_history_are_kept(store: PostgresStore, policy: Policy) -> None:
+    """0.12.0: output tokens next to requests, and each full hour in `serving_hourly`."""
+    await store.sync_objectives(policy)
+    source, clock = FakeSource(), Clock()
+    source.answers = [[installed()]] * 3
+    metrics = FakePodMetrics({"qwen-kserve-84fd6f5c76-abcde": 100.0}, tokens_each=50.0)
+    sources = ClusterSources(conn(), FakeKube(kube(model_pod())), FakeThanos(thanos()), metrics)
+    engine = engine_for(store, policy, source, clock, sources)
+    await engine.run_once()
+    for hour, value in ((1, 160.0), (2, 170.0)):
+        metrics.answers = [{"qwen-kserve-84fd6f5c76-abcde": value}]
+        clock.now = T0 + timedelta(hours=hour)
+        await engine.run_once()
+    got = await rows(store, "SELECT tokens_window, tokens_recent FROM workloads_now")
+    assert got == [{"tokens_window": 3500.0, "tokens_recent": 500.0}]  # 70 and 10 requests x 50
+    hours = await rows(
+        store, "SELECT hour, requests, tokens, gpus, complete FROM serving_hourly ORDER BY hour"
+    )
+    assert hours == [
+        {"hour": T0, "requests": 60.0, "tokens": 3000.0, "gpus": 4, "complete": True},
+        {
+            "hour": T0 + timedelta(hours=1),
+            "requests": 10.0,
+            "tokens": 500.0,
+            "gpus": 4,
+            "complete": True,
+        },
+    ]  # fmt: skip; the first scan's hour has no baseline, so nothing is known and no row
 
 
 async def test_a_model_with_a_counter_at_zero_is_apply_waste(

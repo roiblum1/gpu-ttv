@@ -58,6 +58,7 @@ exclusions:
 #   idle_grain: day                         # hour: no requests in a whole hour is barely used
 #   judge_by_power: true                    # false: power is evidence only, never the reason
 #   excluded_finish_reasons: []             # e.g. [abort, error]: failed requests are not use
+#   token_metric: "vllm:generation_tokens_total"   # output tokens, read from the same page; null: none
 #   kinds:                                  # top owners that make a pod a served model
 #     - {group: serving.kserve.io, kind: LLMInferenceService}
 #     - {group: serving.kserve.io, kind: InferenceService}

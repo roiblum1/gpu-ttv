@@ -136,6 +136,17 @@ grafana:
 5. Changing `report.scope` or `report.mail.recipients` takes effect at the next run after `helm upgrade`; no image build.
 6. Replacing an earlier report CronJob (for example a hand-made `ttv-daily-report`): delete it after the first good run of this one, or managers get two mails.
 
+## Upgrading from 0.11.0
+
+0.12.0 counts output tokens next to requests and keeps an hourly history (ADR-0009, amendment 0.12.0).
+
+- **Migration 0012** runs at the engine's start: a token column on the counter readings, three token columns on `workloads_now`, and a new `serving_hourly` table (35 days).
+- **Tokens:** read from the same `/metrics` page as requests (`vllm:generation_tokens_total`, `policy.serving.token_metric`); no new access. The first day after the upgrade shows them as a lower bound ("≥").
+- **Apply page:** the model table gains "Output tokens, last 24 h" and drops "Requests, last hour"; the new panel "Requests per hour, by model" shows every hour. Both serving reasons read "Barely used" in the table.
+- **Optional PodMonitors:** the release carries `gpu-ttv-podmonitors-0.1.0.tgz` (`deploy/vllm-podmonitors/`), so OpenShift user-workload monitoring can also scrape the vLLM pods. gpu-ttv does not need it.
+
+The rules that decide "barely used" do not change. The metrics between the networks stay format 2.
+
 ## Upgrading from 0.10.0
 
 0.11.0 removes the wall layout of the daily mail and gives each GPU state one word (ADR-0014 and ADR-0009, 0.11.0 amendments; `docs/glossary.md`).

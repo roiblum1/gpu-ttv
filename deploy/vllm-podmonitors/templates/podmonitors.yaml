@@ -1,0 +1,33 @@
+{{- /* One PodMonitor per namespace and selector (ADR-0009, 0.12.0). */ -}}
+{{- range $ns := .Values.namespaces }}
+{{- range $s := $.Values.selectors }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ printf "gpu-ttv-vllm-%s" $s.name | trunc 63 | trimSuffix "-" }}
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/name: gpu-ttv-podmonitors
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+    app.kubernetes.io/managed-by: {{ $.Release.Service }}
+spec:
+  selector:
+    {{- with $s.matchLabels }}
+    matchLabels:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+    {{- with $s.matchExpressions }}
+    matchExpressions:
+      {{- toYaml . | nindent 6 }}
+    {{- end }}
+  podMetricsEndpoints:
+    - path: {{ $.Values.path }}
+      interval: {{ $.Values.interval }}
+      {{- if kindIs "string" $s.port }}
+      port: {{ $s.port }}
+      {{- else }}
+      portNumber: {{ $s.port }}
+      {{- end }}
+{{- end }}
+{{- end }}

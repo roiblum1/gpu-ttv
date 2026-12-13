@@ -115,6 +115,8 @@ class ServingPolicy(BaseModel):
             averaged under `power.threshold`; False keeps power as evidence only.
         excluded_finish_reasons (frozenset[str]): `finished_reason` values whose requests are
             not counted, e.g. `abort` and `error`; empty counts every request.
+        token_metric (str | None): Output-token counter read from the same `/metrics` page,
+            summed over its labels (0.12.0); None reads none.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -131,6 +133,9 @@ class ServingPolicy(BaseModel):
     idle_grain: Literal["day", "hour"] = "day"
     judge_by_power: bool = True
     excluded_finish_reasons: frozenset[str] = frozenset()
+    token_metric: str | None = Field(
+        default="vllm:generation_tokens_total", pattern=r"^[a-zA-Z_:][a-zA-Z0-9_:]*$"
+    )
 
     _durations = field_validator("demand_window", "recent_window", "warmup_grace", mode="before")(
         _duration_field

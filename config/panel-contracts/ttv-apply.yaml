@@ -297,6 +297,8 @@ panels:
   query: grafana/dashboards/ttv-apply.json#5
   lineage:
   - workloads_now
+  - workloads_now.tokens_window
+  - workloads_now.tokens_complete
   - capacity_intervals.gpu_model
   - gpu_model_aliases.canonical
   - pricing_rates.per_gpu_hour_usd
@@ -319,5 +321,46 @@ panels:
   drilldown: null
   action: Ask the model's owner to scale it down or fix it.
   fixture: tests/test_dashboards_sql.py
-  expected: '6 models: vision (Not starting, $960 a day), legal (Barely used, ≥ 12, $480), translate (Barely used: no requests, $480), search (No data), chat (Busy), summarise (Quiet this hour, ''24 in 6 h''). Network:
+  expected: '6 models: vision (Not starting, $960 a day), legal (Barely used, ≥ 12, $480), translate (Barely used, 0 requests, $480), search (No data), chat (Busy, 1.2M tokens), summarise (Quiet this hour, ''24 in 6 h''). Network:
     network1 on site1''s cluster, network2 on site2''s.'
+- id: 8
+  title: Requests per hour, by model
+  question: E08
+  status: built
+  audience: Platform engineers, model owners
+  decision: Whether a model's GPUs sit idle for whole hours, and when it is busy.
+  definition: Requests per served model per clock hour, from the engine's hourly history (serving_hourly);
+    a rise counts in the hour of the reading that saw it.
+  unit: requests
+  numerator: null
+  denominator: null
+  population: Served models whose pods' counters the engine reads (ADR-0009).
+  window: selected range, within the 35 days kept
+  filters:
+  - net1
+  - net2
+  exclusions: Prefill pods (they count each request again).
+  query: grafana/dashboards/ttv-apply.json#8
+  lineage:
+  - serving_hourly.hour
+  - serving_hourly.requests
+  - serving_hourly.holder_ref
+  - serving_hourly.cluster
+  - cluster_networks.network
+  freshness: Each engine scan rewrites the last full hour.
+  baseline: null
+  direction: neutral
+  thresholds: null
+  uncertainty: Up to one scan interval's requests can land in the next hour; an hour the readings cover only
+    in part is a lower bound.
+  missing_data: An hour with no reading has no point (no data), never a 0; 'no hourly history yet' before
+    the first full hour.
+  value_kind: observed
+  gate: core
+  privileges: SELECT on serving_hourly, cluster_networks
+  cardinality: one series per model
+  drilldown: null
+  action: A model at zero for hours on end can be scaled to zero or shared.
+  fixture: tests/test_dashboards_sql.py
+  expected: 'chat: 30 requests in the hour before now, 40 in the hour before that; translate: 0.'
+

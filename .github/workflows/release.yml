@@ -68,6 +68,7 @@ jobs:
           mkdir -p "$DIST"
           helm package deploy/helm/gpu-ttv -d "$DIST"
           helm package deploy/gpu-cluster-rbac -d "$DIST"
+          helm package deploy/vllm-podmonitors -d "$DIST"
           printf 'image:\n  registry: ghcr.io\n  repository: %s\n  digest: "%s"\n' "${IMAGE#ghcr.io/}" "$DIGEST" \
             > "$DIST/values-image.yaml"
           (cd "$DIST" && sha256sum -- * > SHA256SUMS)

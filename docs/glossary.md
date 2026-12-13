@@ -7,7 +7,6 @@ One word per state of a GPU, the same in the daily mail and on the dashboards. T
 | **Unused** | The server is ready, but nothing is running on it. | `NO_WORKLOAD` (stage `EMPTY`) |
 | **Test** | On a test cluster, or held by a workload whose namespace or name contains a test word (`report.scope.testWorkloadNames`). Test wins over every other word. | any, on a test cluster or test name |
 | **Barely used** | A model is loaded and holds the GPUs, but hardly anyone uses it. | `NO_REAL_DEMAND`, `LOW_USE` |
-| Barely used: no requests | The detail on the Apply page's model table: no requests at all in the window. | `NO_REAL_DEMAND` |
 | **Low GPU activity** | Not a served model: an ML job, notebook or other workload that hardly uses its GPUs. Not counted in the mail. | `LOW_GPU_UTILIZATION` |
 | **Total waste** | In the mail: unused, test and barely used together. | the three above |
 | Model / job not starting | It holds GPUs but does not come up. | `MODEL_NOT_READY`, `WORKLOAD_NOT_READY` |

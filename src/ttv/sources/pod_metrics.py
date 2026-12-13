@@ -13,7 +13,7 @@ import re
 import time
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import httpx
 import structlog
@@ -71,11 +71,14 @@ class PodMetricsRead:
         failed (Mapping[tuple[str, str], str]): `(namespace, pod)` → short reason, e.g.
             `http_403`, `metric_absent` or `deadline`.
         permission_denied (bool): Some pod answered 401 or 403 (the reader lacks `pods/proxy`).
+        tokens (Mapping[tuple[str, str], float]): `(namespace, pod)` → the token counter, for
+            pods in `values` that export it.
     """
 
     values: Mapping[tuple[str, str], float]
     failed: Mapping[tuple[str, str], str]
     permission_denied: bool
+    tokens: Mapping[tuple[str, str], float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -86,6 +89,7 @@ class _Outcome:
     reason: str | None = None
     status: int | None = None
     scheme: str | None = None
+    tokens: float | None = None
 
 
 def is_namespace(value: str) -> bool:
@@ -233,6 +237,7 @@ class PodMetricsSource:
         metric: str,
         timeout_seconds: float,
         excluded_finish_reasons: frozenset[str] = frozenset(),
+        token_metric: str | None = None,
         concurrency: int = 8,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
@@ -245,6 +250,8 @@ class PodMetricsSource:
             timeout_seconds (float): Deadline for one whole `fetch`; caps each request too.
             excluded_finish_reasons (frozenset[str]): `finished_reason` values not added
                 (`ServingPolicy.excluded_finish_reasons`).
+            token_metric (str | None): Output-token counter read from the same page
+                (`ServingPolicy.token_metric`); None reads none.
             concurrency (int): Most pod reads in flight.
             transport (httpx.AsyncBaseTransport | None): Test transport; None for the network.
 
@@ -253,8 +260,9 @@ class PodMetricsSource:
         """
         if timeout_seconds <= 0 or concurrency < 1:
             raise ValueError("timeout_seconds and concurrency must be positive")
-        if not _METRIC_NAME.fullmatch(metric):
-            raise ValueError(f"invalid Prometheus metric name {metric!r}")
+        for name in (metric, token_metric or metric):
+            if not _METRIC_NAME.fullmatch(name):
+                raise ValueError(f"invalid Prometheus metric name {name!r}")
         self._conn = conn
         self.source = f"vllm:{conn.name}"
         self._base_url = httpx.URL(conn.api_url.rstrip("/"))
@@ -262,6 +270,7 @@ class PodMetricsSource:
             raise ValueError("api_url must be an absolute https URL")
         self._metric = metric
         self._excluded = excluded_finish_reasons
+        self._token_metric = token_metric
         self._timeout = timeout_seconds
         self._request_timeout = min(timeout_seconds, _REQUEST_TIMEOUT_CAP)
         self._concurrency = concurrency
@@ -388,6 +397,7 @@ class PodMetricsSource:
             PodMetricsRead: The read.
         """
         values: dict[tuple[str, str], float] = {}
+        tokens: dict[tuple[str, str], float] = {}
         denied: Counter[int] = Counter()
         for target in targets:
             key = _key(target)
@@ -398,6 +408,8 @@ class PodMetricsSource:
                 self._schemes[key] = outcome.scheme
             if outcome.value is not None:
                 values[key] = outcome.value
+                if outcome.tokens is not None:
+                    tokens[key] = outcome.tokens
             else:
                 failed[key] = outcome.reason or "unknown"
         if denied:
@@ -419,7 +431,9 @@ class PodMetricsSource:
             https=sum(1 for t in targets if self._schemes.get(_key(t)) == "https"),
             duration_s=round(time.monotonic() - started, 3),
         )
-        return PodMetricsRead(values=values, failed=failed, permission_denied=bool(denied))
+        return PodMetricsRead(
+            values=values, failed=failed, permission_denied=bool(denied), tokens=tokens
+        )
 
     async def _read_all(
         self, targets: Sequence[MetricsTarget], headers: Mapping[str, str]
@@ -511,7 +525,8 @@ class PodMetricsSource:
         except UnicodeDecodeError:
             return _Outcome(reason="parse_error", status=status, scheme=scheme)
         value, reason = sum_metric(text, self._metric, self._excluded)
-        return _Outcome(value=value, reason=reason, status=status, scheme=scheme)
+        tokens = sum_metric(text, self._token_metric)[0] if self._token_metric else None
+        return _Outcome(value=value, reason=reason, status=status, scheme=scheme, tokens=tokens)
 
     async def _get_body(
         self, path: str, headers: Mapping[str, str]

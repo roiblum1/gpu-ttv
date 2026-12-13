@@ -117,14 +117,21 @@ ON CONFLICT (id) DO UPDATE SET
 
 _INSERT_SAMPLE = """
 INSERT INTO serving_counter_samples
-    (cluster, namespace, pod, holder_ref, observed_at, value, pod_started_at, restarts)
-VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+    (cluster, namespace, pod, holder_ref, observed_at, value, pod_started_at, restarts, tokens)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
 ON CONFLICT (cluster, namespace, pod, observed_at) DO UPDATE SET
-    value = EXCLUDED.value, restarts = EXCLUDED.restarts
+    value = EXCLUDED.value, restarts = EXCLUDED.restarts, tokens = EXCLUDED.tokens
 """
 _LOAD_SAMPLES = """
-SELECT cluster, namespace, pod, holder_ref, observed_at, value, pod_started_at, restarts
+SELECT cluster, namespace, pod, holder_ref, observed_at, value, pod_started_at, restarts, tokens
 FROM serving_counter_samples WHERE observed_at >= %s ORDER BY observed_at
+"""
+_UPSERT_HOUR = """
+INSERT INTO serving_hourly (cluster, holder_ref, hour, requests, tokens, gpus, complete, updated_at)
+VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+ON CONFLICT (cluster, holder_ref, hour) DO UPDATE SET
+    requests = EXCLUDED.requests, tokens = EXCLUDED.tokens, gpus = EXCLUDED.gpus,
+    complete = EXCLUDED.complete, updated_at = EXCLUDED.updated_at
 """
 _UPSERT_CLUSTER_NETWORK = """
 INSERT INTO cluster_networks (cluster, network, source, updated_at) VALUES (%s, %s, %s, %s)
@@ -168,10 +175,35 @@ _INSERT_WORKLOAD = """
 INSERT INTO workloads_now (cluster, holder_ref, reason_code, category, kind, runai, stage,
     stage_owner, gpus, gpu_models, requests_window, window_hours, window_complete, requests_recent,
     recent_hours, recent_complete, requests_per_gpu_hour, gpu_busy_peak, busy_window_hours,
-    gpu_power_peak, gpu_power_avg, gpu_power_work_avg, since, updated_at, scan_id)
+    gpu_power_peak, gpu_power_avg, gpu_power_work_avg, since, updated_at, scan_id, tokens_window,
+    tokens_recent, tokens_complete)
 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-    %s, %s, %s)
+    %s, %s, %s, %s, %s, %s)
 """
+
+
+@dataclass(frozen=True)
+class ServingHour:
+    """
+    One served deployment's requests and output tokens in one clock hour (`serving_hourly`).
+
+    Attributes:
+        cluster (str): Target cluster.
+        holder_ref (str): `namespace/Kind/name`.
+        hour (datetime): Start of the hour.
+        requests (float): Requests.
+        tokens (float | None): Output tokens; None without token readings.
+        gpus (int): GPUs the deployment held when written.
+        complete (bool): Every pod's counter was read before and inside the hour.
+    """
+
+    cluster: str
+    holder_ref: str
+    hour: datetime
+    requests: float
+    tokens: float | None
+    gpus: int
+    complete: bool
 
 
 @dataclass(frozen=True)
@@ -205,6 +237,9 @@ class WorkloadRow:
         gpu_power_work_avg (float | None): Serving: the same over the last work day of work
             time (ADR-0013).
         since (datetime | None): Oldest pod start.
+        tokens_window (float | None): Serving: output tokens in the demand window.
+        tokens_recent (float | None): Serving: output tokens in the recent window.
+        tokens_complete (bool | None): False when `tokens_window` is a lower bound.
     """
 
     cluster: str
@@ -230,6 +265,9 @@ class WorkloadRow:
     gpu_power_avg: float | None = None
     gpu_power_work_avg: float | None = None
     since: datetime | None = None
+    tokens_window: float | None = None
+    tokens_recent: float | None = None
+    tokens_complete: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -634,6 +672,7 @@ class PostgresStore:
                     c.value,
                     c.pod_started_at,
                     c.restarts,
+                    c.tokens,
                 ),
             )
         await self.conn.execute(
@@ -660,9 +699,28 @@ class PostgresStore:
                 value=r["value"],
                 pod_started_at=r["pod_started_at"],
                 restarts=r["restarts"],
+                tokens=r["tokens"],
             )
             for r in await self._all(_LOAD_SAMPLES, (since,))
         ]
+
+    async def record_serving_hours(
+        self, hours: Sequence[ServingHour], *, now: datetime, prune_before: datetime
+    ) -> None:
+        """
+        Store served deployments' counts for one clock hour; drop expired hours (also in dry run).
+
+        Args:
+            hours (Sequence[ServingHour]): The counts.
+            now (datetime): Scan time.
+            prune_before (datetime): Hours starting before this are deleted.
+        """
+        for h in hours:
+            await self.conn.execute(
+                _UPSERT_HOUR,
+                (h.cluster, h.holder_ref, h.hour, h.requests, h.tokens, h.gpus, h.complete, now),
+            )
+        await self.conn.execute("DELETE FROM serving_hourly WHERE hour < %s", (prune_before,))
 
     async def load_cluster_networks(self) -> dict[str, str]:
         """
@@ -974,4 +1032,7 @@ def _workload_params(w: WorkloadRow, now: datetime, scan_id: int) -> tuple[Any, 
         w.since,
         now,
         scan_id,
+        w.tokens_window,
+        w.tokens_recent,
+        w.tokens_complete,
     )

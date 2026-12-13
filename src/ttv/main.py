@@ -259,6 +259,7 @@ def _cluster_sources(
                 c,
                 metric=policy.serving.metric,
                 excluded_finish_reasons=policy.serving.excluded_finish_reasons,
+                token_metric=policy.serving.token_metric,
                 # inside the engine's own deadline, so a slow pod fails alone (ADR-0009)
                 timeout_seconds=0.8 * settings.cluster_timeout_seconds,
                 concurrency=settings.owner_lookup_concurrency,

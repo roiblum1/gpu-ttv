@@ -1,0 +1,8 @@
+apiVersion: v2
+name: gpu-ttv-podmonitors
+description: >-
+  Optional: one PodMonitor per namespace, so OpenShift user-workload monitoring scrapes every vLLM
+  pod's /metrics (ADR-0009, 0.12.0). gpu-ttv reads the pods directly either way.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

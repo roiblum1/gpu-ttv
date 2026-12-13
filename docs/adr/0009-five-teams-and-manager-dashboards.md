@@ -90,3 +90,11 @@ Asked follow-up questions, the user chose:
 - **DCGM names (not a switch).** dcgm-exporter 4.9.0 exports only DCGM 4.7's names (discovery row 32a). Every Thanos query now reads the old name or the new one, and the power limit is the enforced one (field 164) when it is exported, else the requested one.
 - **Evidence:** `fixture-tested`.
 
+## Amendment 2026-12-13 (0.12.0): output tokens and an hourly history
+
+- **Status:** built at the user's request (Step 2 of the evidence review: "count tokens, not just requests").
+- **Tokens.** Each pod read also sums `serving.token_metric` (`vllm:generation_tokens_total`, every label set) from the same `/metrics` page: no new access. The reading is kept next to the request counter (`serving_counter_samples.tokens`), and the demand and recent windows count tokens with the same counter arithmetic as requests. Readings taken before 0.12.0 carry no tokens, so the first day after the upgrade is a lower bound (`tokens_complete` false, shown with "≥"). Tokens are shown, not yet judged: the rule is still requests (rows 17-19).
+- **Hourly history.** Each scan writes every served deployment's requests and tokens for the last full clock hour to `serving_hourly` (kept 35 days, written in dry run too). A rise counts in the hour of the reading that saw it. An hour with no baseline reading before it is skipped, because nothing is known about it.
+- **Apply page.** The model table gains "Output tokens, last 24 h" (K and M) and drops "Requests, last hour": the status ("Busy", "Quiet this hour") says it, and the new panel "Requests per hour, by model" (#8) shows every hour. Both serving reasons read "Barely used" in the table; the requests column shows the 0 of `NO_REAL_DEMAND`.
+- **Evidence:** `fixture-tested`.
+

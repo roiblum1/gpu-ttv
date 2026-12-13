@@ -462,6 +462,9 @@ def _serving(
             "recent_requests": demand.recent_requests,
             "recent_complete": demand.recent_complete,
             "requests_per_gpu_hour": demand.requests / (held * hours) if held and hours else None,
+            "tokens": demand.tokens,
+            "tokens_complete": demand.tokens_complete,
+            "recent_tokens": demand.recent_tokens,
             "counted_pods": list(demand.pods),
             "unreadable_pods": list(demand.unreadable),
         }

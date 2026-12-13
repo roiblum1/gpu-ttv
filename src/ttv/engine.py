@@ -16,7 +16,7 @@ import structlog
 from ttv.classify import SERVERSCAN_SOURCE, ClassifyContext, classify, gpu_count
 from ttv.cluster_view import ClusterView, build_cluster_view, clean_hostname, holder_ref
 from ttv.config import ClusterConnection, ImportConnection, Policy
-from ttv.demand import CounterHistory, PodKey, holder_demand
+from ttv.demand import CounterHistory, PodKey, holder_demand, hour_count
 from ttv.export import ExportCollector, Handoff
 from ttv.gpu_rows import is_serving_pod
 from ttv.identity import IdentityConflict, build_assets
@@ -55,10 +55,12 @@ from ttv.store import (
     LedgerState,
     Milestone,
     PostgresStore,
+    ServingHour,
     WorkloadRow,
 )
 
 log = structlog.get_logger(__name__)
+HOURLY_KEEP = timedelta(days=35)  # serving_hourly: five weeks of requests and tokens per hour
 
 
 class ServerScanFetcher(Protocol):
@@ -872,7 +874,7 @@ class Engine:
 
     async def _read_pod_metrics(
         self, c: ClusterSources, pods: Sequence[ClusterPod]
-    ) -> tuple[dict[PodKey, float], str | None, bool]:
+    ) -> tuple[dict[PodKey, tuple[float, float | None]], str | None, bool]:
         """
         Read the pods' counters within the cluster deadline; network only, no database.
 
@@ -881,9 +883,9 @@ class Engine:
             pods (Sequence[ClusterPod]): Running serving pods to read.
 
         Returns:
-            tuple[dict[PodKey, float], str | None, bool]: Counter values by `(namespace, pod)`
-            (failed pods absent), an error for the `vllm:<cluster>` source, and whether a read
-            was attempted.
+            tuple[dict[PodKey, tuple[float, float | None]], str | None, bool]: Request and token
+            counters by `(namespace, pod)` (failed pods absent), an error for the
+            `vllm:<cluster>` source, and whether a read was attempted.
         """
         if c.pod_metrics is None or not pods:
             return {}, None, False
@@ -891,9 +893,9 @@ class Engine:
         targets = [MetricsTarget(p.namespace, p.name, port or p.metrics_port or 8000) for p in pods]
         name = f"vllm:{c.conn.name}"
         read, error = await self._read(name, c.pod_metrics.fetch(targets))
-        values: dict[PodKey, float] = {}
+        values: dict[PodKey, tuple[float, float | None]] = {}
         if isinstance(read, PodMetricsRead):
-            values = dict(read.values)
+            values = {k: (v, read.tokens.get(k)) for k, v in read.values.items()}
             if read.permission_denied:
                 error = f"{name}: permission denied; grant get on pods/proxy (gpu-cluster-rbac)"
             elif not values:
@@ -905,7 +907,7 @@ class Engine:
         c: ClusterSources,
         serving: Sequence[ClusterPod],
         counted: Sequence[ClusterPod],
-        values: dict[PodKey, float],
+        values: dict[PodKey, tuple[float, float | None]],
         now: datetime,
     ) -> dict[str, Demand]:
         """
@@ -918,7 +920,8 @@ class Engine:
             c (ClusterSources): The cluster.
             serving (Sequence[ClusterPod]): Its serving pods.
             counted (Sequence[ClusterPod]): The ones whose counters were to be read.
-            values (dict[PodKey, float]): Counter values read this scan.
+            values (dict[PodKey, tuple[float, float | None]]): Request and token counters
+                read this scan.
             now (datetime): Scan time.
 
         Returns:
@@ -932,9 +935,10 @@ class Engine:
                 pod=p.name,
                 holder_ref=holder_ref(p),
                 observed_at=now,
-                value=values[(p.namespace, p.name)],
+                value=values[(p.namespace, p.name)][0],
                 pod_started_at=p.started_at,
                 restarts=p.restarts,
+                tokens=values[(p.namespace, p.name)][1],
             )
             for p in counted
             if (p.namespace, p.name) in values
@@ -944,6 +948,7 @@ class Engine:
         if self.store:
             await self.store.record_counter_samples(samples, prune_before=now - self.history.keep)
 
+        await self._record_last_hour(c, serving, now)
         pods_of: dict[str, list[PodKey]] = defaultdict(list)
         for p in counted:
             pods_of[holder_ref(p)].append((p.namespace, p.name))
@@ -961,6 +966,34 @@ class Engine:
             if demand is not None:
                 out[ref] = demand
         return out
+
+    async def _record_last_hour(
+        self, c: ClusterSources, serving: Sequence[ClusterPod], now: datetime
+    ) -> None:
+        """
+        Write each served deployment's counts for the last full clock hour (ADR-0009, 0.12.0).
+
+        Every scan rewrites the same hour, so the row settles once the hour's readings are in.
+
+        Args:
+            c (ClusterSources): The cluster.
+            serving (Sequence[ClusterPod]): Its serving pods now.
+            now (datetime): Scan time.
+        """
+        if not self.store:
+            return
+        end = now.replace(minute=0, second=0, microsecond=0)
+        start = end - timedelta(hours=1)
+        gpus: Counter[str] = Counter()
+        for p in serving:
+            gpus[holder_ref(p)] += p.gpus
+        rows = []
+        for ref in self.history.holders(c.conn.name):
+            got = hour_count(self.history.for_holder(c.conn.name, ref), start, end)
+            if got is not None and (got.complete or got.requests > 0):  # else nothing is known
+                rows.append(ServingHour(c.conn.name, ref, start, got.requests, got.tokens,
+                                        gpus[ref], got.complete))  # fmt: skip
+        await self.store.record_serving_hours(rows, now=now, prune_before=now - HOURLY_KEEP)
 
     async def _read(self, name: str, job: Any) -> tuple[Any, str | None]:
         """
@@ -1323,6 +1356,9 @@ def _workload_rows(decisions: dict[str, Decision]) -> list[WorkloadRow]:
                     gpu_power_avg=e.get("gpu_power_avg"),
                     gpu_power_work_avg=e.get("gpu_power_work_avg"),
                     since=since,
+                    tokens_window=e.get("tokens"),
+                    tokens_recent=e.get("recent_tokens"),
+                    tokens_complete=e.get("tokens_complete"),
                 )
                 continue
             models = row.gpu_models

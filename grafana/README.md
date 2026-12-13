@@ -86,7 +86,7 @@ These rules keep the pages readable for people who are not technical. A page tha
 
 Where every GPU is now: PRODUCTIVE is "In use", IDLE "Wasted", NOT_CHARGED/MAINTENANCE "In repair", UNKNOWN "No data", NOT_CHARGED/OUTSIDE_TARGET_CLUSTERS "Not measured", any other NOT_CHARGED "Excluded".
 
-Statuses on the Apply table: "Busy" (in use, requests in the last hour), "Quiet this hour" (in use, none in the last hour), "In use" (in use, last hour not read), "Barely used" (LOW_USE), "Barely used: no requests" (NO_REAL_DEMAND), "Not starting", "No data". On the Machine Learning table: "Busy", "Low GPU activity", "Not starting", "No data". Every word is defined once in [`docs/glossary.md`](../docs/glossary.md).
+Statuses on the Apply table: "Busy" (in use, requests in the last hour), "Quiet this hour" (in use, none in the last hour), "In use" (in use, last hour not read), "Barely used" (LOW_USE or NO_REAL_DEMAND; the requests column shows a 0 for the second), "Not starting", "No data". On the Machine Learning table: "Busy", "Low GPU activity", "Not starting", "No data". Every word is defined once in [`docs/glossary.md`](../docs/glossary.md).
 
 ## Reading the pages
 

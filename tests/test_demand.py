@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
 
 from conftest import T0
-from ttv.demand import CounterHistory, holder_demand, pod_window
+from ttv.demand import CounterHistory, HourCount, holder_demand, hour_count, pod_window
 from ttv.models import CounterSample
 
 H = timedelta(hours=1)
@@ -162,3 +163,30 @@ def test_history_keeps_a_baseline_and_replaces_a_repeated_reading() -> None:
     assert history.holders("site1") == [REF]
     history.prune(T0 + timedelta(days=3))
     assert history.holders("site1") == []
+
+
+def test_tokens_use_the_same_counter_arithmetic_and_old_readings_without_them_are_skipped() -> None:
+    """0.12.0: readings stored before tokens were read carry none; the rest still count."""
+    samples = every_5_minutes(T0 - DAY - H, T0, {0: 0.0, 60: 100.0, 1440: 140.0, 1500: 150.0})
+    with_tokens = [
+        s if s.observed_at < T0 - 2 * H else replace(s, tokens=1000.0 + 10 * s.value)
+        for s in samples
+    ]
+    d = holder_demand({("team-a", "qwen-a"): with_tokens}, now=T0, window=DAY, recent=H,
+                      read=[("team-a", "qwen-a")], unreadable=[])  # fmt: skip
+    assert d is not None
+    assert (d.requests, d.recent_requests) == (50.0, 10.0)
+    assert (d.tokens, d.recent_tokens) == (500.0, 100.0)  # 2,000 -> 2,500; 2,400 -> 2,500
+    assert d.tokens_complete is False  # token readings cover only the last 2 hours
+    without = holder_demand({("team-a", "qwen-a"): samples}, now=T0, window=DAY, recent=H,
+                            read=[("team-a", "qwen-a")], unreadable=[])  # fmt: skip
+    assert without is not None and without.tokens is None and without.recent_tokens is None
+
+
+def test_an_hour_counts_the_rises_read_inside_it() -> None:
+    readings = every_5_minutes(T0 - 3 * H, T0, {0: 0.0, 60: 10.0, 90: 40.0, 150: 50.0})
+    samples = [replace(s, tokens=s.value * 3) for s in readings]
+    pods = {("team-a", "qwen-a"): samples}
+    assert hour_count(pods, T0 - 2 * H, T0 - H) == HourCount(30.0, 90.0, True)  # 10 -> 40
+    assert hour_count(pods, T0 - H, T0) == HourCount(10.0, 30.0, True)  # 40 -> 50
+    assert hour_count(pods, T0, T0 + H) is None  # no reading inside the hour yet

@@ -1,0 +1,19 @@
+# One release per target GPU cluster, installed by someone allowed to create PodMonitors in the
+# namespaces below. gpu-ttv does not need it: it reads each vLLM pod's /metrics through the API
+# server. This adds 30-second history in Prometheus and graphs the model owners can open themselves.
+
+# Namespaces that run served models. OpenShift user-workload monitoring scrapes a monitor's own
+# namespace only, so each one gets its own PodMonitor. A namespace labelled
+# openshift.io/user-monitoring=false is not scraped at all.
+namespaces: []
+
+# The pods to scrape. The default matches KServe LLMInferenceService workload pods. Add another
+# entry for other kinds; a LeaderWorkerSet or StatefulSet needs its own labels (lab check pending).
+selectors:
+  - name: llminferenceservice
+    matchLabels:
+      app.kubernetes.io/part-of: llminferenceservice
+    port: 8000          # an integer is the container port (portNumber); a string is a port name
+
+interval: 30s
+path: /metrics

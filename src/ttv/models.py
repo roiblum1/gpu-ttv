@@ -461,6 +461,8 @@ class CounterSample:
         value (float): Counter value (requests since the container started).
         pod_started_at (datetime | None): `status.startTime` of the pod.
         restarts (int): Container restarts when read; after a restart the counter began again.
+        tokens (float | None): The pod's output-token counter (`serving.token_metric`) when
+            read; None when the pod does not export it or the reading predates 0.12.0.
     """
 
     cluster: str
@@ -471,6 +473,7 @@ class CounterSample:
     value: float
     pod_started_at: datetime | None
     restarts: int
+    tokens: float | None = None
 
 
 @dataclass(frozen=True)
@@ -487,6 +490,10 @@ class Demand:
         recent_complete (bool): Like `complete`, for the recent window.
         pods (tuple[str, ...]): Pods whose counters were read this scan.
         unreadable (tuple[str, ...]): Pods whose `/metrics` could not be read this scan.
+        tokens (float | None): Output tokens in the demand window; None when no pod's token
+            counter was read in it.
+        tokens_complete (bool): Like `complete`, for `tokens`.
+        recent_tokens (float | None): Output tokens in the recent window.
     """
 
     requests: float
@@ -496,3 +503,6 @@ class Demand:
     recent_complete: bool
     pods: tuple[str, ...] = ()
     unreadable: tuple[str, ...] = ()
+    tokens: float | None = None
+    tokens_complete: bool = False
+    recent_tokens: float | None = None

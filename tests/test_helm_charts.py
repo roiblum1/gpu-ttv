@@ -25,6 +25,7 @@ from ttv.report.config import ReportConfig
 ROOT = Path(__file__).resolve().parents[1]
 CHART = ROOT / "deploy/helm/gpu-ttv"
 RBAC_CHART = ROOT / "deploy/gpu-cluster-rbac"
+PODMONITORS = ROOT / "deploy/vllm-podmonitors"
 FULL_VALUES = CHART / "ci/full-values.yaml"
 GRAFANA = ROOT / "grafana"
 HELM = shutil.which("helm")
@@ -672,3 +673,20 @@ def test_the_report_pod_takes_no_connections_and_egress_adds_dns(
 def test_an_incomplete_report_is_refused(change: list[str], message: str) -> None:
     result = helm_template(CHART, "-f", str(FULL_VALUES), *change)
     assert result.returncode != 0 and message in result.stderr, result.stderr
+
+
+def test_podmonitors_render_one_per_namespace_and_selector() -> None:
+    """0.12.0: optional; nothing without namespaces, then one per namespace and selector."""
+    assert render(PODMONITORS) == []
+    docs = render(PODMONITORS, "--set", "namespaces={team-a,team-b}")
+    assert [(d["kind"], d["metadata"]["namespace"]) for d in docs] == [
+        ("PodMonitor", "team-a"), ("PodMonitor", "team-b"),
+    ]  # fmt: skip
+    spec = docs[0]["spec"]
+    assert spec["selector"] == {"matchLabels": {"app.kubernetes.io/part-of": "llminferenceservice"}}
+    assert spec["podMetricsEndpoints"] == [
+        {"path": "/metrics", "interval": "30s", "portNumber": 8000}
+    ]
+    named = render(PODMONITORS, "--set", "namespaces={a}", "--set", "selectors[0].name=x",
+                   "--set", "selectors[0].port=http")  # fmt: skip
+    assert named[0]["spec"]["podMetricsEndpoints"][0]["port"] == "http"
