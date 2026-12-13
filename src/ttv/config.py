@@ -6,7 +6,7 @@ import enum
 import re
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import yaml
@@ -108,6 +108,13 @@ class ServingPolicy(BaseModel):
         role_label (str): Pod label naming an llm-d role.
         skip_roles (frozenset[str]): Roles whose counters are not added (prefill pods count
             each request again; discovery fact 48).
+        idle_grain (Literal["day", "hour"]): `day`: no requests over `demand_window` is
+            `NO_REAL_DEMAND`. `hour`: no requests over a complete `recent_window` is enough
+            (ADR-0009, evidence review 2026-12-13).
+        judge_by_power (bool): A model with enough requests is still `LOW_USE` when its GPUs
+            averaged under `power.threshold`; False keeps power as evidence only.
+        excluded_finish_reasons (frozenset[str]): `finished_reason` values whose requests are
+            not counted, e.g. `abort` and `error`; empty counts every request.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -121,6 +128,9 @@ class ServingPolicy(BaseModel):
     metrics_port: int | None = Field(default=None, ge=1, le=65535)
     role_label: str = "llm-d.ai/role"
     skip_roles: frozenset[str] = frozenset({"prefill"})
+    idle_grain: Literal["day", "hour"] = "day"
+    judge_by_power: bool = True
+    excluded_finish_reasons: frozenset[str] = frozenset()
 
     _durations = field_validator("demand_window", "recent_window", "warmup_grace", mode="before")(
         _duration_field

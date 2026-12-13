@@ -53,6 +53,11 @@ exclusions:
 #   metrics_port: null                      # null: the pod's port named metrics, else its vLLM port, else 8000
 #   role_label: llm-d.ai/role
 #   skip_roles: [prefill]
+#   # Evidence review 2026-12-13 (docs/research/barely-used-rule/, ADR-0009). Each default keeps the
+#   # earlier rule; switch one only after looking at what it changes, and bump policy_version.
+#   idle_grain: day                         # hour: no requests in a whole hour is barely used
+#   judge_by_power: true                    # false: power is evidence only, never the reason
+#   excluded_finish_reasons: []             # e.g. [abort, error]: failed requests are not use
 #   kinds:                                  # top owners that make a pod a served model
 #     - {group: serving.kserve.io, kind: LLMInferenceService}
 #     - {group: serving.kserve.io, kind: InferenceService}

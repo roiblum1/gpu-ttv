@@ -136,6 +136,26 @@ grafana:
 5. Changing `report.scope` or `report.mail.recipients` takes effect at the next run after `helm upgrade`; no image build.
 6. Replacing an earlier report CronJob (for example a hand-made `ttv-daily-report`): delete it after the first good run of this one, or managers get two mails.
 
+## Upgrading from 0.10.0
+
+0.11.0 removes the wall layout of the daily mail and gives each GPU state one word (ADR-0014 and ADR-0009, 0.11.0 amendments; `docs/glossary.md`).
+
+- **The mail:** only the brief remains. `report.layout: wall` is refused by the chart's schema; `report.theme` is accepted and ignored.
+- **The dashboards:** "No requests" is now part of "Barely used" on every page, so the dashboards' number matches the mail's. The Apply model table shows "Barely used: no requests" for those models. "GPUs barely busy" for Machine Learning jobs is now "Low GPU activity". The `scan.*` log lines keep their words.
+- **New Barely used switches**, all off by default, so no number moves until you set them:
+  ```yaml
+  policy:
+    policy_version: <bump it>
+    serving:
+      idle_grain: hour                    # no requests in a whole hour is barely used
+      judge_by_power: false               # power is evidence only
+      excluded_finish_reasons: [abort, error]
+  ```
+  `policy:` replaces the whole example policy, so copy your current policy and add the `serving` keys to it. Before `idle_grain: hour`, look at the Apply page's "Quiet this hour" models: those are what it adds.
+- **DCGM:** the engine now reads dcgm-exporter 4.9.0's new metric names as well as the old ones, so an exporter upgrade no longer drops power and GPU activity.
+
+No migration; the metrics between the networks stay format 2.
+
 ## Upgrading from 0.9.2
 
 0.10.0 cuts the brief down to what senior managers asked for (ADR-0014, the 0.10.0 amendment). It now shows three numbers: unused, test and total waste, which is unused, test and barely used together, with its 24-hour cost. Below them is one table by GPU type, biggest GPU first, and one line per word. It no longer names any server or model; the dashboards still do. The wall layout is unchanged. The subject now reads "GPU Time-to-Value daily brief, <day>: N GPUs unused, M on test, X% of T wasted"; update any mail rule that matches the old subject.

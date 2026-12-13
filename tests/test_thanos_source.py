@@ -37,22 +37,62 @@ NOW = datetime(2026, 10, 30, 22, 0, tzinfo=UTC)
 NOW_PARAM = "1793397600.000"
 TOKEN = "synthetic-token-7f3a-never-log-me"
 
-Q_GPUS = (
-    "max by (Hostname, UUID, modelName, network) (avg_over_time(DCGM_FI_DEV_POWER_USAGE[300s]))"
+POWER_NAMES = ("DCGM_FI_DEV_POWER_USAGE", "DCGM_FI_DEV_BOARD_POWER_WATTS")
+LIMIT_NAMES = (
+    "DCGM_FI_DEV_ENFORCED_POWER_LIMIT",
+    "DCGM_FI_DEV_BOARD_POWER_LIMIT_ENFORCED_WATTS",
+    "DCGM_FI_DEV_POWER_MGMT_LIMIT",
+    "DCGM_FI_DEV_BOARD_POWER_LIMIT_REQUESTED_WATTS",
 )
-Q_XID = "max by (Hostname, UUID) (DCGM_FI_DEV_XID_ERRORS) != 0"
-Q_PROF = (
-    "max by (exported_namespace, exported_pod) "
-    '(max_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{exported_pod!=""}[21600s]))'
+
+
+def either(*queries: str) -> str:
+    """
+    The PromQL the engine sends for a field with an old and a new name (dcgm-exporter 4.9.0).
+
+    Args:
+        *queries (str): One query per name.
+
+    Returns:
+        str: `(a) or (b)`.
+    """
+    return " or ".join(f"({q})" for q in queries)
+
+
+def power(fmt: str) -> str:
+    """
+    A power query for both DCGM names.
+
+    Args:
+        fmt (str): The query with `{m}` for the metric name.
+
+    Returns:
+        str: The query.
+    """
+    return either(*(fmt.format(m=m) for m in POWER_NAMES))
+
+
+Q_GPUS = power("max by (Hostname, UUID, modelName, network) (avg_over_time({m}[300s]))")
+Q_XID = either(
+    "max by (Hostname, UUID) (DCGM_FI_DEV_XID_ERRORS) != 0",
+    "max by (Hostname, UUID) (DCGM_FI_DEV_XID_ERROR) != 0",
 )
-Q_UTIL = (
+Q_PROF = either(
     "max by (exported_namespace, exported_pod) "
-    '(max_over_time(DCGM_FI_DEV_GPU_UTIL{exported_pod!=""}[21600s])) / 100'
+    '(max_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{exported_pod!=""}[21600s]))',
+    "max by (exported_namespace, exported_pod) "
+    '(max_over_time(DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{exported_pod!=""}[21600s]))',
+)
+Q_UTIL = either(
+    "max by (exported_namespace, exported_pod) "
+    '(max_over_time(DCGM_FI_DEV_GPU_UTIL{exported_pod!=""}[21600s])) / 100',
+    "max by (exported_namespace, exported_pod) "
+    '(max_over_time(DCGM_FI_DEV_GPU_UTIL_RATIO{exported_pod!=""}[21600s]))',
 )
 PER_GPU = "Hostname, UUID, exported_namespace, exported_pod, modelName"
-Q_POWER_PEAK = f"max by ({PER_GPU}) (max_over_time(DCGM_FI_DEV_POWER_USAGE[21600s]))"
-Q_POWER_AVG = f"max by ({PER_GPU}) (avg_over_time(DCGM_FI_DEV_POWER_USAGE[86400s]))"
-Q_POWER_LIMIT = "max by (Hostname, UUID) (DCGM_FI_DEV_POWER_MGMT_LIMIT)"
+Q_POWER_PEAK = power(f"max by ({PER_GPU}) (max_over_time({{m}}[21600s]))")
+Q_POWER_AVG = power(f"max by ({PER_GPU}) (avg_over_time({{m}}[86400s]))")
+Q_POWER_LIMIT = either(*(f"max by (Hostname, UUID) ({m})" for m in LIMIT_NAMES))
 DEFAULT_QUERIES = [Q_GPUS, Q_XID, Q_PROF, Q_UTIL, Q_POWER_PEAK, Q_POWER_AVG, Q_POWER_LIMIT]
 
 Reply = Callable[[], httpx.Response]
@@ -271,8 +311,8 @@ async def test_work_time_power_is_read_per_stretch_and_weighted_by_its_hours(
 ) -> None:
     """ADR-0013: at 10:00 Israel time, 08:00-10:00 today and 10:00-20:00 yesterday, 2 h and 10 h."""
     at = datetime(2026, 10, 30, 8, 0, tzinfo=UTC)
-    today = f"max by ({PER_GPU}) (avg_over_time(DCGM_FI_DEV_POWER_USAGE[7200s]))"
-    yesterday = f"max by ({PER_GPU}) (avg_over_time(DCGM_FI_DEV_POWER_USAGE[36000s]))"
+    today = power(f"max by ({PER_GPU}) (avg_over_time({{m}}[7200s]))")
+    yesterday = power(f"max by ({PER_GPU}) (avg_over_time({{m}}[36000s]))")
 
     def gpu(i: int) -> dict[str, str]:
         return {"Hostname": "gpu-a", "UUID": f"GPU-{i}", "modelName": "NVIDIA H100 80GB HBM3",
@@ -360,18 +400,31 @@ async def test_labels_and_window_come_from_config(tmp_path: Path) -> None:
     )
     async with source:
         await source.fetch(NOW)
+    per_gpu = "node, gpu_uuid, namespace, pod, modelName"
+
+    def pod_peak(metric: str) -> str:
+        """
+        The peak query per pod with these labels.
+
+        Args:
+            metric (str): DCGM field.
+
+        Returns:
+            str: The query.
+        """
+        return f'max by (namespace, pod) (max_over_time({metric}{{pod!=""}}[5400s]))'
+
     assert fake.queries() == [
-        "max by (node, gpu_uuid, modelName, network)"
-        " (avg_over_time(DCGM_FI_DEV_POWER_USAGE[300s]))",
-        "max by (node, gpu_uuid) (DCGM_FI_DEV_XID_ERRORS) != 0",
-        'max by (namespace, pod) (max_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{pod!=""}[5400s]))',
-        'max by (namespace, pod) (max_over_time(DCGM_FI_DEV_GPU_UTIL{pod!=""}[5400s])) / 100',
-        "max by (node, gpu_uuid, namespace, pod, modelName)"
-        " (max_over_time(DCGM_FI_DEV_POWER_USAGE[5400s]))",
-        "max by (node, gpu_uuid, namespace, pod, modelName)"
-        " (avg_over_time(DCGM_FI_DEV_POWER_USAGE[5400s]))",
-        "max by (node, gpu_uuid) (DCGM_FI_DEV_POWER_MGMT_LIMIT)",
-    ]
+        power("max by (node, gpu_uuid, modelName, network) (avg_over_time({m}[300s]))"),
+        either("max by (node, gpu_uuid) (DCGM_FI_DEV_XID_ERRORS) != 0",
+               "max by (node, gpu_uuid) (DCGM_FI_DEV_XID_ERROR) != 0"),
+        either(pod_peak("DCGM_FI_PROF_GR_ENGINE_ACTIVE"),
+               pod_peak("DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO")),
+        either(pod_peak("DCGM_FI_DEV_GPU_UTIL") + " / 100", pod_peak("DCGM_FI_DEV_GPU_UTIL_RATIO")),
+        power(f"max by ({per_gpu}) (max_over_time({{m}}[5400s]))"),
+        power(f"max by ({per_gpu}) (avg_over_time({{m}}[5400s]))"),
+        either(*(f"max by (node, gpu_uuid) ({m})" for m in LIMIT_NAMES)),
+    ]  # fmt: skip
 
 
 @pytest.mark.parametrize(
@@ -407,8 +460,10 @@ def test_real_lab_responses_parse(rel: str, expected: dict[tuple[str, str], floa
 
 async def test_lab_series_without_the_pod_label_are_skipped(policy: Policy, tmp_path: Path) -> None:
     conn = make_conn(tmp_path, dcgm_namespace_label="namespace", dcgm_pod_label="pod")
-    q_prof = (
-        'max by (namespace, pod) (max_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{pod!=""}[21600s]))'
+    q_prof = either(
+        'max by (namespace, pod) (max_over_time(DCGM_FI_PROF_GR_ENGINE_ACTIVE{pod!=""}[21600s]))',
+        "max by (namespace, pod) "
+        '(max_over_time(DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO{pod!=""}[21600s]))',
     )
     fake = FakeThanos({q_prof: fixture("lab/group-up.json")})
     with capture_logs() as events:

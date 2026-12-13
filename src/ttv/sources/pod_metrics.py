@@ -29,6 +29,8 @@ SCHEMES = ("http", "https")
 RBAC_FIX = "grant get on pods/proxy to the reader (deploy/gpu-cluster-rbac/, podMetrics.enabled)"
 
 _REQUEST_TIMEOUT_CAP = 10.0
+# vLLM labels each request counter series with why the request ended (stop, length, abort, ...).
+FINISH_LABEL = "finished_reason"
 _METRIC_NAME = re.compile(r"[a-zA-Z_:][a-zA-Z0-9_:]*")
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?")
 _DNS_SUBDOMAIN = re.compile(
@@ -183,13 +185,18 @@ def check_request(method: str, url: httpx.URL, base_url: httpx.URL) -> None:
         raise UnsafeRequestError("refused a port outside 1-65535")
 
 
-def sum_metric(text: str, metric: str) -> tuple[float | None, str | None]:
+def sum_metric(
+    text: str, metric: str, excluded: frozenset[str] = frozenset(), label: str = FINISH_LABEL
+) -> tuple[float | None, str | None]:
     """
     Sum every sample named exactly `metric` across all its labels in a Prometheus text page.
 
     Args:
         text (str): The `/metrics` body.
         metric (str): Sample name, e.g. `vllm:request_success_total`.
+        excluded (frozenset[str]): Values of `label` whose samples are not added, e.g.
+            `abort` and `error`; each series is still a counter, so the sum stays monotonic.
+        label (str): The label `excluded` applies to.
 
     Returns:
         tuple[float | None, str | None]: The sum, or None and the reason: `parse_error`,
@@ -203,8 +210,9 @@ def sum_metric(text: str, metric: str) -> tuple[float | None, str | None]:
                     continue
                 if not math.isfinite(sample.value) or sample.value < 0:
                     return None, "invalid_value"
-                total += sample.value
                 seen = True
+                if sample.labels.get(label) not in excluded:
+                    total += sample.value
     except (ValueError, TypeError, IndexError, KeyError):
         return None, "parse_error"
     return (total, None) if seen else (None, "metric_absent")
@@ -224,6 +232,7 @@ class PodMetricsSource:
         *,
         metric: str,
         timeout_seconds: float,
+        excluded_finish_reasons: frozenset[str] = frozenset(),
         concurrency: int = 8,
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
@@ -234,6 +243,8 @@ class PodMetricsSource:
             conn (ClusterConnection): The cluster's API URL, token file and CA bundle.
             metric (str): Counter to sum, `ServingPolicy.metric`.
             timeout_seconds (float): Deadline for one whole `fetch`; caps each request too.
+            excluded_finish_reasons (frozenset[str]): `finished_reason` values not added
+                (`ServingPolicy.excluded_finish_reasons`).
             concurrency (int): Most pod reads in flight.
             transport (httpx.AsyncBaseTransport | None): Test transport; None for the network.
 
@@ -250,6 +261,7 @@ class PodMetricsSource:
         if self._base_url.scheme != "https" or not self._base_url.host:
             raise ValueError("api_url must be an absolute https URL")
         self._metric = metric
+        self._excluded = excluded_finish_reasons
         self._timeout = timeout_seconds
         self._request_timeout = min(timeout_seconds, _REQUEST_TIMEOUT_CAP)
         self._concurrency = concurrency
@@ -498,7 +510,7 @@ class PodMetricsSource:
             text = body.decode("utf-8")
         except UnicodeDecodeError:
             return _Outcome(reason="parse_error", status=status, scheme=scheme)
-        value, reason = sum_metric(text, self._metric)
+        value, reason = sum_metric(text, self._metric, self._excluded)
         return _Outcome(value=value, reason=reason, status=status, scheme=scheme)
 
     async def _get_body(

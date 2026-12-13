@@ -10,6 +10,10 @@ Reviewed 2026-12-13 from 2025–2026 public sources. Question: is the rule sound
 - **The rule is lenient, not strict.** 1 request per GPU-hour sits about 500 to 1,000,000 times below what one current GPU serves, and 24 hours is 24 times the common one-hour idle timer.
 - **Change, cheapest first:** count zero traffic per hour, drop power as a reason, count only completed requests, judge use above zero against measured capacity in tokens, and show GPUs held for availability.
 
+## Re-checked
+
+On 2026-12-13 an independent review opened the seven key sources behind the power pages. All exist; five say exactly what is cited, and two figures were corrected on [page 3](03-power-floors-by-gpu.md). The conclusion held, with one refinement: what fails is a fixed share of the power limit, not power itself. A power test could be sound only if it learns each GPU type's loaded-idle floor on our own fleet, judges the energy above that floor, reads the enforced limit, and is used together with near-zero request counts.
+
 ## Pages
 
 1. [Every scale-to-zero system judges idleness by traffic](01-traffic-is-the-signal.md)

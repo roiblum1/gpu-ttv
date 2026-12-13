@@ -536,3 +536,10 @@ def test_invalid_configuration_is_refused(conn: ClusterConnection, kwargs: dict[
     args: dict[str, Any] = {"metric": METRIC, "timeout_seconds": 5.0, **kwargs}
     with pytest.raises(ValueError):
         PodMetricsSource(conn, **args)
+
+
+def test_sum_metric_leaves_out_the_excluded_finish_reasons() -> None:
+    """`serving.excluded_finish_reasons`: aborted and failed requests are not use."""
+    assert sum_metric(VLLM_METRICS, METRIC, frozenset({"abort", "error"})) == (VLLM_TOTAL - 4, None)
+    only_failed = 'vllm:request_success_total{finished_reason="abort"} 9.0\n'
+    assert sum_metric(only_failed, METRIC, frozenset({"abort"})) == (0.0, None)  # read, not absent

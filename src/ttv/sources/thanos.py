@@ -13,7 +13,7 @@ import dataclasses
 import math
 import re
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -40,6 +40,19 @@ MAX_WATTS = 5000.0
 XID_METRIC = "DCGM_FI_DEV_XID_ERRORS"
 PROF_ACTIVITY = "DCGM_FI_PROF_GR_ENGINE_ACTIVE"
 UTIL_ACTIVITY = "DCGM_FI_DEV_GPU_UTIL"
+# dcgm-exporter 4.9.0 exports only DCGM 4.7's names (discovery row 32a); each query reads the old
+# name or the new one. GPU_UTIL is a percentage, GPU_UTIL_RATIO a 0-1 ratio.
+POWER_METRICS = (POWER_METRIC, "DCGM_FI_DEV_BOARD_POWER_WATTS")
+XID_METRICS = (XID_METRIC, "DCGM_FI_DEV_XID_ERROR")
+PROF_ACTIVITY_RATIO = "DCGM_FI_PROF_GR_ENGINE_UTIL_RATIO"
+UTIL_ACTIVITY_RATIO = "DCGM_FI_DEV_GPU_UTIL_RATIO"
+# The limit the driver enforces (field 164) before the requested one (field 160), old or new name.
+POWER_LIMIT_METRICS = (
+    "DCGM_FI_DEV_ENFORCED_POWER_LIMIT",
+    "DCGM_FI_DEV_BOARD_POWER_LIMIT_ENFORCED_WATTS",
+    POWER_LIMIT_METRIC,
+    "DCGM_FI_DEV_BOARD_POWER_LIMIT_REQUESTED_WATTS",
+)
 MIXED_ACTIVITY = "mixed"
 DEFAULT_NOW_WINDOW = timedelta(minutes=5)
 _ALLOWED_PARAMS = frozenset({"query", "time", "partial_response"})
@@ -105,6 +118,19 @@ class Sample:
     value: float
 
 
+def either(queries: Iterable[str]) -> str:
+    """
+    Join queries with PromQL `or`: each series comes from the first query that has it.
+
+    Args:
+        queries (Iterable[str]): Queries over the same labels, e.g. one per DCGM field name.
+
+    Returns:
+        str: `(a) or (b) ...`.
+    """
+    return " or ".join(f"({q})" for q in queries)
+
+
 @dataclass(frozen=True)
 class Queries:
     """
@@ -141,7 +167,10 @@ class Queries:
         Returns:
             str: The PromQL.
         """
-        return f"max by ({self.per_gpu}) (avg_over_time({POWER_METRIC}[{format_window(window)}]))"
+        return either(
+            f"max by ({self.per_gpu}) (avg_over_time({m}[{format_window(window)}]))"
+            for m in POWER_METRICS
+        )
 
     def all(self) -> list[str]:
         """
@@ -214,14 +243,19 @@ def build_queries(
         """
         return f'max by ({ns}, {pod}) (max_over_time({metric}{{{pod}!=""}}[{activity}]))'
 
+    now = format_window(now_window)
     return Queries(
-        gpus=(f"max by ({each_gpu}) (avg_over_time({POWER_METRIC}[{format_window(now_window)}]))"),
-        xid=f"max by ({node}, {uuid}) ({XID_METRIC}) != 0",
-        prof=peak(PROF_ACTIVITY),
-        util=f"{peak(UTIL_ACTIVITY)} / 100",
-        power_peak=f"max by ({per_gpu}) (max_over_time({POWER_METRIC}[{activity}]))",
-        power_avg=f"max by ({per_gpu}) (avg_over_time({POWER_METRIC}[{average}]))",
-        power_limit=f"max by ({node}, {uuid}) ({POWER_LIMIT_METRIC})",
+        gpus=either(f"max by ({each_gpu}) (avg_over_time({m}[{now}]))" for m in POWER_METRICS),
+        xid=either(f"max by ({node}, {uuid}) ({m}) != 0" for m in XID_METRICS),
+        prof=either([peak(PROF_ACTIVITY), peak(PROF_ACTIVITY_RATIO)]),
+        util=either([f"{peak(UTIL_ACTIVITY)} / 100", peak(UTIL_ACTIVITY_RATIO)]),
+        power_peak=either(
+            f"max by ({per_gpu}) (max_over_time({m}[{activity}]))" for m in POWER_METRICS
+        ),
+        power_avg=either(
+            f"max by ({per_gpu}) (avg_over_time({m}[{average}]))" for m in POWER_METRICS
+        ),
+        power_limit=either(f"max by ({node}, {uuid}) ({m})" for m in POWER_LIMIT_METRICS),
         per_gpu=per_gpu,
     )
 

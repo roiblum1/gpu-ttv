@@ -81,3 +81,12 @@ Asked follow-up questions, the user chose:
 
   Each needs a new `policy_version`, a dry run and the user's approval.
 
+## Amendment 2026-12-13 (0.11.0): three switches from the evidence review
+
+- **Status:** built at the user's request ("start with the steps that we learn from"). Each default keeps the earlier rule, so no number moves until the user turns a switch on in `policy.serving` and bumps `policy_version`.
+- **`idle_grain: hour`.** No requests over a complete hour (`recent_window`) is `NO_REAL_DEMAND`, whatever the day held. The current Apply table already shows these models as "Quiet this hour", so their GPUs show what the switch would add before it is on. A model that is not Ready stays "Model not starting".
+- **`judge_by_power: false`.** Power stays in the evidence (`gpu_power_avg`) but is never the reason a served model is barely used. An independent re-check of the review (2026-12-13) confirmed it: a fixed share of the power limit reads the GPU type, not the traffic. Machine Learning's rule (activity, with power only as a joint condition) is unchanged.
+- **`excluded_finish_reasons: [abort, error]`.** Requests that ended in an abort or an error are not counted as use. Each `finished_reason` series is still a counter, so the sum stays monotonic; the first window after the switch may count a little high, because the stored readings were taken with every reason.
+- **DCGM names (not a switch).** dcgm-exporter 4.9.0 exports only DCGM 4.7's names (discovery row 32a). Every Thanos query now reads the old name or the new one, and the power limit is the enforced one (field 164) when it is exported, else the requested one.
+- **Evidence:** `fixture-tested`.
+

@@ -591,3 +591,59 @@ def test_power_of_an_unattributed_holder_is_not_counted_as_unseen_use(policy: Po
     trainer = pod("train-0", 2, OwnerRef("run.ai", "TrainingWorkload", "t"))
     decision = decide(policy, view(trainer, free_power=(0.7, 0.6)))
     assert summary(decision) == {("PRODUCTIVE", "RUNAI_WORKLOAD", 2), ("IDLE", "NO_WORKLOAD", 6)}
+
+
+def _serving_rules(policy: Policy, **update: Any) -> Policy:
+    """
+    The policy with some serving rules changed.
+
+    Args:
+        policy (Policy): The policy.
+        **update (Any): `ServingPolicy` fields to change.
+
+    Returns:
+        Policy: The changed copy.
+    """
+    return policy.model_copy(update={"serving": policy.serving.model_copy(update=update)})
+
+
+@pytest.mark.parametrize(
+    ("grain", "recent", "complete", "expected"),
+    [
+        ("day", 0.0, True, Reason.SERVING_IN_USE),
+        ("hour", 0.0, True, Reason.NO_REAL_DEMAND),
+        ("hour", 3.0, True, Reason.SERVING_IN_USE),
+        ("hour", 0.0, False, Reason.SERVING_IN_USE),
+    ],
+    ids=[
+        "day-quiet-hour-is-in-use",
+        "hour-quiet-hour-is-barely-used",
+        "hour-with-requests",
+        "hour-not-yet-read-whole",
+    ],
+)
+def test_idle_grain_hour_counts_a_quiet_hour_as_barely_used(
+    policy: Policy, grain: str, recent: float, complete: bool, expected: Reason
+) -> None:
+    """Evidence review 2026-12-13: one request at 09:00 no longer clears the next 23 hours."""
+    decode = pod("qwen-kserve-84fd6f5c76-abcde", 4, *llmisvc("qwen"))
+    reading = Demand(480.0, True, 24.0, recent, complete, ("team-a/p",), ())
+    bucket = only(decide(_serving_rules(policy, idle_grain=grain), view(decode,
+                  requests={QWEN: reading})), expected)  # fmt: skip
+    if expected is Reason.NO_REAL_DEMAND:
+        assert bucket.evidence["idle_grain"] == "hour"
+
+
+def test_idle_grain_hour_still_says_a_model_that_does_not_start(policy: Policy) -> None:
+    decode = pod("qwen-kserve-84fd6f5c76-abcde", 4, *llmisvc("qwen"), ready=False)
+    v = view(decode, requests={QWEN: Demand(480.0, True, 24.0, 0.0, True, ("team-a/p",), ())})
+    only(decide(_serving_rules(policy, idle_grain="hour"), v), Reason.MODEL_NOT_READY)
+
+
+def test_power_is_evidence_only_when_judge_by_power_is_off(policy: Policy) -> None:
+    """Evidence review 2026-12-13: a loaded GPU draws 17-31% of its rating with no requests."""
+    decode = pod("qwen-kserve-84fd6f5c76-abcde", 4, *llmisvc("qwen"))
+    reading = PodPower(peak=0.5, average=0.15, gpus=4)
+    v = view(decode, requests={QWEN: demand(480.0)}, power={("team-a", decode.name): reading})
+    bucket = only(decide(_serving_rules(policy, judge_by_power=False), v), Reason.SERVING_IN_USE)
+    assert bucket.evidence["gpu_power_avg"] == 0.15

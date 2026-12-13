@@ -467,6 +467,11 @@ def _serving(
         }
     flags = (Flag.USER_ATTRIBUTION_UNVERIFIED,)
     usable = pod.ready or warming
+    quiet_hour = demand is not None and demand.recent_complete and demand.recent_requests == 0
+    if rules.idle_grain == "hour" and quiet_hour:
+        if not usable:
+            return make(Reason.MODEL_NOT_READY, **evidence)
+        return make(Reason.NO_REAL_DEMAND, flags=flags, idle_grain="hour", **evidence)
     if demand is not None and demand.requests > 0:
         threshold = rules.useful_requests_per_gpu_hour
         per_gpu_hour = evidence["requests_per_gpu_hour"]
@@ -479,7 +484,7 @@ def _serving(
             return make(
                 Reason.LOW_USE, flags=flags, threshold=threshold, basis="requests", **evidence
             )
-        line = policy.power.threshold
+        line = policy.power.threshold if rules.judge_by_power else None
         if line is not None and power_avg is not None and power_avg < line:
             return make(Reason.LOW_USE, flags=flags, threshold=line, basis="power", **evidence)
         return make(Reason.SERVING_IN_USE, flags=flags, **evidence)
