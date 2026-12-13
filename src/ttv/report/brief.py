@@ -52,6 +52,7 @@ MEANINGS = (
     ("Total waste", INK, "unused, test and barely used together."),
 )  # fmt: skip
 GB = re.compile(r"(\d+)\s*GB", re.IGNORECASE)
+MARK_PX = 36  # the change mark's own slot, so today's numbers line up whatever the mark is
 
 
 @dataclass(frozen=True)
@@ -257,13 +258,11 @@ def change(now: int, before: int | None) -> str:
         return ""
     look = f"font-size:10px;font-weight:400;color:{MUTED};"
     if now > before:
-        return (
-            f' <span style="{look}"><span style="color:{RED};">{UP}</span>{now - before:,}</span>'
-        )
+        return f'<span style="{look}"><span style="color:{RED};">{UP}</span>{now - before:,}</span>'
     if now < before:
-        return (f' <span style="{look}"><span style="color:{GREEN};">{DOWN}</span>'
+        return (f'<span style="{look}"><span style="color:{GREEN};">{DOWN}</span>'
                 f"{before - now:,}</span>")  # fmt: skip
-    return f' <span style="{look}">same</span>'
+    return f'<span style="{look}">same</span>'
 
 
 def colored(gpus: int, color: str) -> str:
@@ -282,6 +281,30 @@ def colored(gpus: int, color: str) -> str:
     return f'<span style="color:{color};font-weight:600;">{esc(num(gpus))}</span>'
 
 
+def aligned(value: str, mark: str, look: str) -> str:
+    """
+    A cell's number and its change mark in two parts, so the numbers line up down a column.
+
+    The mark gets a slot of `MARK_PX` even when empty. `data-inline` keeps the text copy on one
+    line (`text.html_to_text`).
+
+    Args:
+        value (str): The number's HTML.
+        mark (str): The mark's HTML, or "".
+        look (str): The cell's text style (each cell sets its own, for Outlook).
+
+    Returns:
+        str: A one-row layout table.
+    """
+    return (
+        '<table role="presentation" data-inline="1" width="100%" cellpadding="0" cellspacing="0" '
+        'border="0" style="border-collapse:collapse;width:100%;"><tr>'
+        f'<td align="right" style="{look}white-space:nowrap;">{value}</td>'
+        f'<td width="{MARK_PX}" align="left" style="{look}width:{MARK_PX}px;padding-left:4px;'
+        f'white-space:nowrap;">{mark}</td></tr></table>'
+    )
+
+
 def colored_change(gpus: int, color: str, before: int | None) -> str:
     """
     A count in its part's color with its change since yesterday; a grey 0 when it fell to none.
@@ -297,7 +320,7 @@ def colored_change(gpus: int, color: str, before: int | None) -> str:
     shown = (
         f'<span style="color:{MUTED};">0</span>' if not gpus and before else colored(gpus, color)
     )
-    return shown + change(gpus, before)
+    return aligned(shown, change(gpus, before), style(14, INK))
 
 
 def share(gpus: int, whole: int) -> str:
@@ -529,7 +552,14 @@ class _Brief:
             return section(
                 label("By GPU type") + f'<div style="{style(14, TEXT)}">{esc(text)}</div>'
             )
-        lines = [head_row(TYPE_COLUMNS)]
+        head = style(11, MUTED)
+        names = {"Unused": aligned("Unused", "", head), "Test": aligned("Test", "", head)}
+        rule = f"padding:6px 0;border-bottom:1px solid {RULE};"
+        lines = ["<tr>" + "".join(
+            f'<td width="{width}%" align="{"left" if i == 0 else "right"}" '
+            f'style="{style(11, MUTED, extra=rule)}">{names.get(name, esc(name))}</td>'
+            for i, (name, width) in enumerate(TYPE_COLUMNS)
+        ) + "</tr>"]  # fmt: skip
         for i, r in enumerate(rows):
             lines.append(body_row([esc(r.name), colored_change(r.unused, RED, r.unused_before),
                                    colored_change(r.test, TEST, r.test_before),
@@ -537,9 +567,11 @@ class _Brief:
                                   last=i == len(rows) - 1))  # fmt: skip
         whole = f"{percent(self.waste, self.gpus) or '0%'} of {num(self.gpus)}"
         total = f'<b style="color:{INK};font-size:13px;">{esc(num(self.waste))}</b> {esc(whole)}'
+        small = style(12, MUTED)
         lines.append(total_row([
-            "Total", esc(num(self.unused)) + change(self.unused, self.unused_before),
-            esc(num(self.test)) + change(self.test, self.test_before), esc(num(self.barely)), total,
+            "Total", aligned(esc(num(self.unused)), change(self.unused, self.unused_before), small),
+            aligned(esc(num(self.test)), change(self.test, self.test_before), small),
+            esc(num(self.barely)), total,
         ]))  # fmt: skip
         look = style(12, MUTED, extra="line-height:18px;padding-top:4px;")
         meanings = "".join(

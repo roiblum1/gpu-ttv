@@ -222,3 +222,13 @@ def test_a_type_with_nothing_left_still_shows_what_went() -> None:
         "H200 141GB 0 ▼8 — — 0 0% of 8",
         "Total 8 ▼8 0 0 8 1% of 832",  # 16 unused yesterday; the sample's fleet is 832
     ]
+
+
+def test_todays_numbers_line_up_whatever_the_mark() -> None:
+    """The user: the number from today's report at the same place on every line."""
+    html = render_brief(sample(), config()).html
+    # Unused and Test: the header, four GPU types and the Total line, each a number and a mark.
+    assert html.count('data-inline="1"') == 2 * (1 + 4 + 1)
+    assert html.count('<td width="36" align="left"') == 2 * (1 + 4 + 1)
+    no_history = render_brief(sample(day_ago=None), config()).html
+    assert no_history.count('<td width="36" align="left"') == 2 * (1 + 4 + 1)  # empty, same place

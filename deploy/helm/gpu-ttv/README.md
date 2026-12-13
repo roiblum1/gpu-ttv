@@ -136,6 +136,10 @@ grafana:
 5. Changing `report.scope` or `report.mail.recipients` takes effect at the next run after `helm upgrade`; no image build.
 6. Replacing an earlier report CronJob (for example a hand-made `ttv-daily-report`): delete it after the first good run of this one, or managers get two mails.
 
+## Upgrading from 0.13.0
+
+0.13.1 lines up the brief's table: today's numbers end at the same place on every line, and the change marks sit in their own slot. Nothing else changes.
+
 ## Upgrading from 0.12.0
 
 0.13.0 changes the brief only (ADR-0014, 0.13.0 amendment). Each GPU type now shows the change since yesterday in Unused and Test, as a small grey mark (▲, ▼ or "same"); Test at the top gets its own "vs yesterday"; and the AWS cost of the total waste is a fourth number at the top instead of a line under Total waste. No setting changes, no migration; the metrics between the networks stay format 2.

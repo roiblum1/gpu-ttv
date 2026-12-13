@@ -185,7 +185,12 @@ def network_order(configured: Sequence[str], seen: Iterable[str]) -> list[str]:
 
 
 class _Text(HTMLParser):
-    """Collects an HTML body's text, one line per row, block or `<br>`; bars are skipped."""
+    """
+    Collects an HTML body's text, one line per row, block or `<br>`; bars are skipped.
+
+    A table marked `data-inline` only lays out one cell (a number and its mark), so its row
+    does not start a new line.
+    """
 
     BREAKS = frozenset({"tr", "div", "p", "br", "table"})
 
@@ -194,6 +199,7 @@ class _Text(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.out: list[str] = []
         self.hidden = 0
+        self.inline = 0
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         """
@@ -205,6 +211,8 @@ class _Text(HTMLParser):
         """
         if self.hidden or ("aria-hidden", "true") in attrs:
             self.hidden += tag == "table"
+        elif tag == "table" and ("data-inline", "1") in attrs:
+            self.inline += 1
         elif tag in ("br", "div"):
             self.out.append("\n")
         elif tag == "td":
@@ -219,6 +227,8 @@ class _Text(HTMLParser):
         """
         if self.hidden:
             self.hidden -= tag == "table"
+        elif self.inline and tag in ("tr", "table"):
+            self.inline -= tag == "table"
         elif tag in self.BREAKS:
             self.out.append("\n")
 
