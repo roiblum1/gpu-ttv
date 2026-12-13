@@ -57,7 +57,7 @@ GB = re.compile(r"(\d+)\s*GB", re.IGNORECASE)
 @dataclass(frozen=True)
 class TypeRow:
     """
-    One GPU type's line: its GPUs now in each waste part.
+    One GPU type's line: its GPUs now in each waste part, and unused and test a day earlier.
 
     Attributes:
         name (str): The type as the dashboards name it, e.g. `B300 288GB`.
@@ -65,6 +65,8 @@ class TypeRow:
         unused (int): Ready, nothing running.
         test (int): On a test cluster or held by a test workload.
         barely (int): Held by a model with too little traffic.
+        unused_before (int | None): Unused 24 hours earlier; None when not known.
+        test_before (int | None): Test 24 hours earlier; None when not known.
     """
 
     name: str
@@ -72,6 +74,8 @@ class TypeRow:
     unused: int
     test: int
     barely: int
+    unused_before: int | None = None
+    test_before: int | None = None
 
     @property
     def waste(self) -> int:
@@ -238,6 +242,30 @@ def total_row(values: Sequence[str]) -> str:
     return f"<tr>{cells}</tr>"
 
 
+def change(now: int, before: int | None) -> str:
+    """
+    A small grey mark of the change since yesterday: a colored arrow and the difference.
+
+    Args:
+        now (int): GPUs now.
+        before (int | None): GPUs 24 hours earlier; None when not known.
+
+    Returns:
+        str: HTML, e.g. a red up-arrow and 8, `same`, or "" (not known, or nothing either day).
+    """
+    if before is None or (now == 0 and before == 0):
+        return ""
+    look = f"font-size:10px;font-weight:400;color:{MUTED};"
+    if now > before:
+        return (
+            f' <span style="{look}"><span style="color:{RED};">{UP}</span>{now - before:,}</span>'
+        )
+    if now < before:
+        return (f' <span style="{look}"><span style="color:{GREEN};">{DOWN}</span>'
+                f"{before - now:,}</span>")  # fmt: skip
+    return f' <span style="{look}">same</span>'
+
+
 def colored(gpus: int, color: str) -> str:
     """
     A count in its part's color, or a dash for none.
@@ -252,6 +280,24 @@ def colored(gpus: int, color: str) -> str:
     if not gpus:
         return DASH
     return f'<span style="color:{color};font-weight:600;">{esc(num(gpus))}</span>'
+
+
+def colored_change(gpus: int, color: str, before: int | None) -> str:
+    """
+    A count in its part's color with its change since yesterday; a grey 0 when it fell to none.
+
+    Args:
+        gpus (int): GPUs now.
+        color (str): The part's color.
+        before (int | None): GPUs 24 hours earlier; None when not known.
+
+    Returns:
+        str: Cell HTML.
+    """
+    shown = (
+        f'<span style="color:{MUTED};">0</span>' if not gpus and before else colored(gpus, color)
+    )
+    return shown + change(gpus, before)
 
 
 def share(gpus: int, whole: int) -> str:
@@ -295,6 +341,13 @@ class _Brief:
         self.barely = totals.get("not_served", 0)
         self.waste = self.unused + self.test + self.barely
         self.no_data = totals.get("no_data", 0)
+        before: dict[str, int] | None = None
+        if data.day_ago is not None:
+            before = {}
+            for p in data.day_ago:
+                before[p.part] = before.get(p.part, 0) + p.gpus
+        self.unused_before = None if before is None else before.get("empty", 0)
+        self.test_before = None if before is None else before.get("test", 0)
         hours = [w for w in data.waste if w.part in WASTE_PARTS]
         self.hours = sum(w.gpu_hours for w in hours)
         usds = [w.usd for w in hours if w.usd is not None]
@@ -344,35 +397,40 @@ class _Brief:
         return section(table([f'<tr><td bgcolor="{WARN_BG}" style="{look}">{esc(text)}</td></tr>']),
                        top=18)  # fmt: skip
 
-    def delta(self) -> str:
+    def delta(self, now: int, before: int | None) -> str:
         """
-        Unused GPUs now against 24 hours ago.
+        A count now against 24 hours earlier, for the numbers at the top.
+
+        Args:
+            now (int): GPUs now.
+            before (int | None): GPUs 24 hours earlier; None when not known.
 
         Returns:
             str: HTML, e.g. a red up-arrow and 6, "vs yesterday".
         """
-        before = self.d.idle_day_ago
         if before is None:
             return "no comparison yet"
-        diff = self.unused - before
+        diff = now - before
         if diff > 0:
             return f'<span style="color:{RED};">{UP} {diff:,}</span> vs yesterday'
         if diff < 0:
             return f'<span style="color:{GREEN};">{DOWN} {-diff:,}</span> vs yesterday'
         return "same as yesterday"
 
-    def cost(self) -> str:
+    def cost(self) -> tuple[str, list[str]]:
         """
         What the waste's GPU-hours in the last 24 hours would cost at AWS prices.
 
         Returns:
-            str: E.g. `≥ $60.6K in 24 h, at AWS prices`; GPU-hours when nothing is priced.
+            tuple[str, list[str]]: The number and the lines under it; GPU-hours when nothing
+                is priced, never $0 for unknown money.
         """
         if self.hours <= 0:
-            return "no waste in the last 24 h"
+            return "$0", ["no waste in the last 24 h"]
         if self.usd is None:
-            return f"{num(round(self.hours))} GPU-hours in 24 h, no AWS price"
-        return f"{usd_short(self.usd, self.unpriced)} in 24 h, at AWS prices"
+            return "Not priced", [f"{num(round(self.hours))} GPU-hours", "no AWS price"]
+        return usd_short(self.usd, self.unpriced), ["of the total waste",
+                                                    "AWS prices, not our bill"]  # fmt: skip
 
     def kpis(self) -> str:
         """
@@ -399,15 +457,19 @@ class _Brief:
 
         if self.known:
             of = esc(f"of {num(self.gpus)} GPUs")
+            money, lines = self.cost()
             cells = [
-                ("30%", "Unused", big(self.unused, RED), [of, self.delta()]),
-                ("30%", "Test", big(self.test, TEST), [of]),
-                ("40%", "Total waste", big(self.waste, INK),
-                 [esc("unused, test and barely used"), esc(self.cost())]),
+                ("24%", "Unused", big(self.unused, RED),
+                 [of, self.delta(self.unused, self.unused_before)]),
+                ("24%", "Test", big(self.test, TEST),
+                 [of, self.delta(self.test, self.test_before)]),
+                ("26%", "Total waste", big(self.waste, INK),
+                 [esc("unused, test and"), esc("barely used")]),
+                ("26%", "AWS cost, 24 h", esc(money), [esc(x) for x in lines]),
             ]  # fmt: skip
         else:
-            cells = [("30%", "Unused", "No data", []), ("30%", "Test", "No data", []),
-                     ("40%", "Total waste", "No data", [])]  # fmt: skip
+            cells = [(w, t, "No data", []) for w, t in (("24%", "Unused"), ("24%", "Test"),
+                     ("26%", "Total waste"), ("26%", "AWS cost, 24 h"))]  # fmt: skip
         out = []
         for i, (width, title, value, subs) in enumerate(cells):
             pad = ("16px 12px 16px 0" if i == 0 else "16px 0 16px 12px" if i == len(cells) - 1
@@ -426,18 +488,30 @@ class _Brief:
 
     def type_rows(self) -> list[TypeRow]:
         """
-        Every GPU type with unused, test or barely used GPUs now, biggest GPU first.
+        Every GPU type with unused, test or barely used GPUs now, or unused or test yesterday.
 
         Returns:
-            list[TypeRow]: The lines.
+            list[TypeRow]: The lines, biggest GPU first.
         """
-        by_type: dict[str, dict[str, int]] = {}
+        now: dict[str, dict[str, int]] = {}
         for p in self.d.composition:
-            t = by_type.setdefault(card(p.model), {})
+            t = now.setdefault(card(p.model), {})
             t[p.part] = t.get(p.part, 0) + p.gpus
-        rows = [TypeRow(name, sum(t.values()), t.get("empty", 0), t.get("test", 0),
-                        t.get("not_served", 0)) for name, t in by_type.items()]  # fmt: skip
-        return sorted((r for r in rows if r.waste), key=TypeRow.key)
+        before: dict[str, dict[str, int]] | None = None
+        if self.d.day_ago is not None:
+            before = {}
+            for p in self.d.day_ago:
+                t = before.setdefault(card(p.model), {})
+                t[p.part] = t.get(p.part, 0) + p.gpus
+        rows = []
+        for name in sorted(set(now) | set(before or {})):
+            t, y = now.get(name, {}), None if before is None else before.get(name, {})
+            rows.append(TypeRow(
+                name, sum(t.values()), t.get("empty", 0), t.get("test", 0), t.get("not_served", 0),
+                None if y is None else y.get("empty", 0), None if y is None else y.get("test", 0),
+            ))  # fmt: skip
+        kept = [r for r in rows if r.waste or r.unused_before or r.test_before]
+        return sorted(kept, key=TypeRow.key)
 
     def by_type(self) -> str:
         """
@@ -457,20 +531,29 @@ class _Brief:
             )
         lines = [head_row(TYPE_COLUMNS)]
         for i, r in enumerate(rows):
-            lines.append(body_row([esc(r.name), colored(r.unused, RED), colored(r.test, TEST),
+            lines.append(body_row([esc(r.name), colored_change(r.unused, RED, r.unused_before),
+                                   colored_change(r.test, TEST, r.test_before),
                                    colored(r.barely, AMBER), share(r.waste, r.fleet)],
                                   last=i == len(rows) - 1))  # fmt: skip
         whole = f"{percent(self.waste, self.gpus) or '0%'} of {num(self.gpus)}"
         total = f'<b style="color:{INK};font-size:13px;">{esc(num(self.waste))}</b> {esc(whole)}'
-        lines.append(total_row(["Total", esc(num(self.unused)), esc(num(self.test)),
-                                esc(num(self.barely)), total]))  # fmt: skip
+        lines.append(total_row([
+            "Total", esc(num(self.unused)) + change(self.unused, self.unused_before),
+            esc(num(self.test)) + change(self.test, self.test_before), esc(num(self.barely)), total,
+        ]))  # fmt: skip
         look = style(12, MUTED, extra="line-height:18px;padding-top:4px;")
         meanings = "".join(
             f'<div style="{look}"><span style="color:{color};font-size:13px;">{SQUARE}</span> '
             f'<b style="color:{TEXT};">{esc(word)}:</b> {esc(meaning)}</div>'
             for word, color, meaning in MEANINGS
         )
-        return section(label("By GPU type, biggest first") + table(lines)
+        arrows = ""
+        if self.d.day_ago is not None:
+            arrows = (f'<div style="{style(12, MUTED, extra="line-height:18px;padding-top:8px;")}">'
+                      f'<span style="color:{RED};">{UP}</span> more than yesterday, '
+                      f'<span style="color:{GREEN};">{DOWN}</span> fewer, at the same time of day; '
+                      "same: no change.</div>")  # fmt: skip
+        return section(label("By GPU type, biggest first") + table(lines) + arrows
                        + f'<div style="padding-top:10px;">{meanings}</div>')  # fmt: skip
 
     def footer(self) -> str:

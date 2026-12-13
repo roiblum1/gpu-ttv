@@ -95,3 +95,11 @@
 - **Settings:** `layout` accepts only `brief`; `report.layout: wall` is refused by the chart's schema. `report.theme` is accepted and ignored, so an older values file still installs.
 - The Decision section above and the 0.9.1 amendment describe the wall as it was; they are history.
 
+## Amendment 2026-12-13 (0.13.0): the change since yesterday per GPU type, and the cost on its own
+
+- **Status:** accepted 2026-12-13 by the user, over four pictures ("I want to see how much was yesterday in the Unused and Test of each B200"; "a little bit smaller … I want the Manager to not being confused"; "if its the same we could write small in gray 'same'"; "add on the top another column of AWS cost but just not inside the table by GPU type").
+- **Yesterday, per GPU type.** `COMPOSITION_DAY_AGO` is the composition 24 hours earlier, from the intervals open then, with the same test-first rule; it replaces `IDLE_DAY_AGO`. It is unknown (no comparison, no marks) unless an engine scan had finished by then, since an empty ledger would read as 0.
+- **The marks.** Next to each GPU type's Unused and Test, and on the Total line: a small grey mark, a red ▲ with the rise or a green ▼ with the fall, or "same". Nothing beside a dash (none either day). A type whose unused or test GPUs all went since yesterday keeps its line with a grey 0, so a drop is never hidden. A legend line under the table explains them, only when there is a comparison. Barely used has no mark.
+- **Four numbers at the top:** Unused and Test, each with its change since yesterday; Total waste; and the AWS cost of the total waste over 24 hours, on its own, with "AWS prices, not our bill". Nothing priced reads "Not priced" with the GPU-hours, never $0. The table has no money column.
+- **Evidence.** `fixture-tested`: the synthetic ledger in Postgres, the HTML and the text.
+

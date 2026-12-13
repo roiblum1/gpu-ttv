@@ -369,9 +369,12 @@ def test_idle_a_day_ago_is_unknown_before_the_ledger_had_data(
 ) -> None:
     """gpu-a1 and gpu-a3 were empty 24 hours ago; 7 hours earlier no scan had finished yet."""
     _, now = ledger
-    assert data.idle_day_ago == 16
+    assert data.day_ago is not None
+    h100, h200 = CANONICAL[H100][0], CANONICAL[H200][0]
+    assert set(data.day_ago) >= {Part(N1, h200, "empty", 8), Part(N1, h100, "empty", 8),
+                                 Part(N1, h100, "test", 8)}  # fmt: skip
     with psycopg.connect(DSN or "", autocommit=True) as fresh:
-        assert collect(fresh, SCOPE, now - 7 * H).idle_day_ago is None
+        assert collect(fresh, SCOPE, now - 7 * H).day_ago is None
 
 
 def test_health_and_price_list(ledger: tuple[Conn, datetime], data: ReportData) -> None:
@@ -457,7 +460,8 @@ def test_test_comes_first(ledger: tuple[Conn, datetime]) -> None:
              Part(N1, b200, "repair", 8), Part(N1, h200, "empty", 32)}  # fmt: skip
     assert parts <= set(got.composition)
     assert sum(p.gpus for p in got.composition if p.part == "empty") == 48  # 24 + t5..t7, not t1
-    assert got.idle_day_ago == 24  # gpu-a1, gpu-a3 and gpu-t7; not gpu-t1 on the prep cluster
+    assert got.day_ago is not None  # gpu-a1, gpu-a3 and gpu-t7; not gpu-t1 on the prep cluster
+    assert sum(p.gpus for p in got.day_ago if p.part == "empty") == 24
     assert not [
         p for p in got.composition if p.part == "not_served" and p.model == h100 and p.gpus > 8
     ]  # the lab model (t2) is test, not barely used
@@ -503,13 +507,16 @@ def test_dry_run_prints_the_brief_and_sends_nothing(
     out, err = capsys.readouterr()
     text = out.splitlines()
     assert "▲ 8 vs yesterday" in text  # 24 unused now, 16 a day ago
-    assert "≥ $6.1K in 24 h, at AWS prices" in text  # 4,176 unused + 960 test + 960 barely used
+    i = text.index("AWS COST, 24 H")
+    assert text[i + 1] == "≥ $6.1K"  # 4,176 unused + 960 test + 960 barely used
     i = text.index("BY GPU TYPE, BIGGEST FIRST")
     assert text[i + 2 : i + 7] == [
-        "B300 288GB 8 — — 8 100% of 8", "B200 180GB 8 — — 8 100% of 8",
-        "H200 141GB 8 — — 8 50% of 16", "H100 80GB — 8 8 16 67% of 24",
-        "Total 24 8 8 40 71% of 56",
-    ]  # fmt: skip
+        "B300 288GB 8 ▲8 — — 8 100% of 8",
+        "B200 180GB 8 ▲8 — — 8 100% of 8",
+        "H200 141GB 8 same — — 8 50% of 16",
+        "H100 80GB 0 ▼8 8 same 8 16 67% of 24",
+        "Total 24 ▲8 8 same 8 40 71% of 56",
+    ]  # fmt: skip; a day ago: H200 and H100 empty, H100 on the prep cluster
     assert "gpu-a1" not in out and "contracts" not in out  # no server or model names
     events = [json.loads(line) for line in err.splitlines()]
     assert events[0]["event"] == "report.rendered" and events[0]["layout"] == "brief"

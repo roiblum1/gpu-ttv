@@ -28,10 +28,10 @@ WHERE ended_at IS NULL AND cluster ~* %(cf)s
 GROUP BY 1
 """
 
-# Where the fleet's GPUs are now, by network and model; the parts sum to the fleet. Test first:
-# on a test cluster or held by a test-named workload is test whatever its category, so no test GPU
-# is ever unused or barely used (ADR-0014); IDLE_DAY_AGO and WASTE use the same rule.
-COMPOSITION: LiteralString = """
+# What a GPU is doing, test first: on a test cluster or held by a test-named workload is test
+# whatever its category, so no test GPU is ever unused or barely used (ADR-0014). WASTE uses the
+# same rule.
+_PARTS: LiteralString = """
 SELECT coalesce(ttv_network(i.cluster, i.asset_id), 'Unknown') AS network,
        coalesce(ga.canonical, i.gpu_model, 'Unknown model') AS model,
        CASE WHEN i.cluster ~* %(tc)s OR coalesce(i.holder_ref, '') ~* %(tw)s THEN 'test'
@@ -45,25 +45,29 @@ SELECT coalesce(ttv_network(i.cluster, i.asset_id), 'Unknown') AS network,
        sum(i.gpus) AS gpus
 FROM capacity_intervals i
 LEFT JOIN gpu_model_aliases ga ON ga.raw_model = i.gpu_model
-WHERE i.ended_at IS NULL AND i.cluster ~* %(cf)s
+"""
+_BY_PART: LiteralString = """
 GROUP BY 1, 2, 3
 ORDER BY 1, 2, 3
 """
 
-# Empty idle GPUs 24 hours ago, for "vs yesterday"; unknown (NULL) unless a scan had finished by
-# then, since an empty ledger would read as zero.
-IDLE_DAY_AGO: LiteralString = """
-SELECT CASE WHEN EXISTS (
-         SELECT 1 FROM scan_runs
-         WHERE kind = 'engine' AND status IN ('ok', 'partial')
-           AND finished_at <= %(now)s - interval '24 hours')
-       THEN (SELECT coalesce(sum(gpus), 0) FROM capacity_intervals
-             WHERE category = 'IDLE' AND stage = 'EMPTY' AND cluster ~* %(cf)s
-               AND cluster !~* %(tc)s AND coalesce(holder_ref, '') !~* %(tw)s
-               AND started_at <= %(now)s - interval '24 hours'
-               AND coalesce(ended_at, %(now)s) > %(now)s - interval '24 hours')
-       END AS gpus
+# Where the fleet's GPUs are now, by network and model; the parts sum to the fleet.
+COMPOSITION: LiteralString = _PARTS + "WHERE i.ended_at IS NULL AND i.cluster ~* %(cf)s" + _BY_PART
+
+# The same 24 hours ago, for "vs yesterday": the intervals open at that moment. Unknown (no rows,
+# DAY_AGO_KNOWN false) unless a scan had finished by then, since an empty ledger would read as 0.
+DAY_AGO_KNOWN: LiteralString = """
+SELECT EXISTS (
+  SELECT 1 FROM scan_runs
+  WHERE kind = 'engine' AND status IN ('ok', 'partial')
+    AND finished_at <= %(now)s - interval '24 hours') AS known
 """
+COMPOSITION_DAY_AGO: LiteralString = (
+    _PARTS
+    + "WHERE i.cluster ~* %(cf)s AND i.started_at <= %(now)s - interval '24 hours'"
+    + " AND coalesce(i.ended_at, %(now)s) > %(now)s - interval '24 hours'"
+    + _BY_PART
+)
 
 HEALTH: LiteralString = """
 SELECT id, status, finished_at, coverage
@@ -217,7 +221,8 @@ class ReportData:
         now (datetime): The report's time; the window is the 24 hours before it.
         fleet (tuple[Fleet, ...]): Per network.
         composition (tuple[Part, ...]): Per network and model, what its GPUs do now.
-        idle_day_ago (int | None): Empty idle GPUs 24 hours ago; None before the ledger had data.
+        day_ago (tuple[Part, ...] | None): The composition 24 hours earlier; None before the
+            ledger had data then.
         health (Health | None): The last finished scan; None before the first.
         price_list (PriceList | None): None when no snapshot is imported.
         waste (tuple[WasteHours, ...]): Unused, test and barely used GPU-hours in the window.
@@ -226,7 +231,7 @@ class ReportData:
     now: datetime
     fleet: tuple[Fleet, ...]
     composition: tuple[Part, ...]
-    idle_day_ago: int | None
+    day_ago: tuple[Part, ...] | None
     health: Health | None
     price_list: PriceList | None
     waste: tuple[WasteHours, ...]
@@ -300,7 +305,12 @@ def collect(conn: psycopg.Connection[Any], scope: ReportScope, now: datetime) ->
         composition = tuple(
             Part(r["network"], r["model"], r["part"], r["gpus"]) for r in rows(COMPOSITION)
         )
-        idle_day_ago = rows(IDLE_DAY_AGO)[0]["gpus"]
+        day_ago = None
+        if rows(DAY_AGO_KNOWN)[0]["known"]:
+            day_ago = tuple(
+                Part(r["network"], r["model"], r["part"], r["gpus"])
+                for r in rows(COMPOSITION_DAY_AGO)
+            )
         health_rows = rows(HEALTH)
         health = None
         if health_rows:
@@ -321,7 +331,7 @@ def collect(conn: psycopg.Connection[Any], scope: ReportScope, now: datetime) ->
         now=now,
         fleet=fleet,
         composition=composition,
-        idle_day_ago=None if idle_day_ago is None else int(idle_day_ago),
+        day_ago=day_ago,
         health=health,
         price_list=price_list,
         waste=waste,

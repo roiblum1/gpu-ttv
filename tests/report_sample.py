@@ -65,7 +65,15 @@ def sample(**changes: Any) -> ReportData:
             Part(N2, B200, "in_use", 60),
             Part(N2, B200, "not_served", 4),
         ),
-        idle_day_ago=62,
+        day_ago=(  # 24 h earlier: unused 62 (B300 8, B200 20, H200 30, H100 4), test 24
+            Part(N2, B300, "empty", 8),
+            Part(N1, B200, "empty", 20),
+            Part(N1, B200, "test", 8),
+            Part(N1, H200, "empty", 30),
+            Part(N1, H100, "empty", 4),
+            Part(N1, H100, "test", 16),
+            Part(N1, H100, "in_use", 156),
+        ),
         health=Health(18342, "ok", NOW - 3 * MIN, 0, 312),
         price_list=PriceList("us-east-1", datetime(2026, 11, 20, tzinfo=UTC)),
         waste=(  # unused 1,588 GPU-h, B300 unpriced; test 20 H100 x 24 h; barely used 14 x 24 h
