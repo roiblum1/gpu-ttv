@@ -68,7 +68,7 @@ Asked follow-up questions, the user chose:
 ## Evidence review 2026-12-13
 
 - **Status:** recorded, not a decision. The rules above are unchanged.
-- **The review:** [`docs/research/barely-used-rule-evidence-2026.md`](../research/barely-used-rule-evidence-2026.md), written from 2025–2026 public sources, each labelled and dated.
+- **The review:** [`docs/research/barely-used-rule/`](../research/barely-used-rule/README.md), written from 2025–2026 public sources, each labelled and dated.
 - **Traffic branch:** supported. Every serving stack and platform checked decides "idle" from requests, concurrency or a queue, never from power. Sizing guides and the FinOps Foundation treat "the model cannot consume the whole server" as a reason to give it fewer GPUs or share them, not as an exemption.
 - **Power branch:** refuted as a verdict. With a model loaded and no requests, a GPU already draws 17–31% of its rating. The 25% line cannot fire on an L40S, almost never fires on a B200, and can flag an H200 that is serving all day. The rating is also read from the requested power limit, not the enforced one.
 - **Leniency:** 1 request per GPU per hour is about 500 to 1,000,000 times below what one current GPU serves at a published latency target. The 24-hour window is 24 times the common one-hour idle timer.

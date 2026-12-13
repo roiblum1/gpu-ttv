@@ -1,0 +1,20 @@
+# One request per GPU-hour sits 500 to a million times below capacity
+
+Part of [the barely used rule review](README.md), 2026-12-13. Evidence labels are explained there.
+
+Against what one current GPU serves at a published latency target, the request line flags only deployments that are nearly dead. The table converts each benchmark's per-GPU output token rate into requests, using the benchmark's mean output length. Requests per GPU-hour equal output tokens/s ÷ mean output tokens × 3,600. Because the line is 1, that figure is also how many times the line sits below capacity *(inferred arithmetic)*. The gpt-oss-120b request shape is from [MLCommons, 2026-03-24](http://mlcommons.org/2026/03/mlperf-inference-gpt-oss/) (*published*).
+
+| Model; mean request shape; latency target | GPU and engine | Output tokens/s per GPU | Requests per GPU-hour | Source, date, label |
+|---|---|---|---|---|
+| Llama 3.1 8B FP8; 778 in / 73 out; TTFT 2 s, TPOT 100 ms | L40S, vLLM 0.10.0 | 1,207 | ≈59,500 | [Red Hat MLPerf v5.1, 2025-10-31](https://www.redhat.com/en/blog/efficient-and-reproducible-llm-inference-red-hat-mlperf-inference-v51-results), *published* |
+| same | H100 SXM, vLLM 0.10.0 | 5,104 | ≈251,700 | same |
+| same | B300 (8-GPU system), TensorRT | 21,744 | ≈1,072,000 | [NVIDIA, MLPerf v6.1, Sep 2026](https://developer.nvidia.com/deep-learning-performance-training-inference/ai-inference), *published* |
+| gpt-oss-120b; 5,000 in / 1,250 out; TTFT 3 s, TPOT 80 ms | H200, vLLM + llm-d | 3,013 | ≈8,700 | [Red Hat MLPerf v6.0, 2026-04-01](https://www.redhat.com/en/blog/red-hat-ai-tops-mlperf-inference-v60-vllm-qwen3-vl-whisper-and-gpt-oss-120b), *published* |
+| same | B200, vLLM + llm-d | 8,949 | ≈25,800 | same |
+| same | B300 (16-GPU system) | 13,423 | ≈38,700 | [NVIDIA, MLPerf v6.1](https://developer.nvidia.com/deep-learning-performance-training-inference/ai-inference), *published* |
+| DeepSeek-R1; ≈3,880 out; TTFT 2 s, TPOT 80 ms | H200 (DGX), TensorRT-LLM, "not verified by MLCommons" | 556 | ≈516 | [NVIDIA MLPerf v5.1, 2025-09-09](https://developer.nvidia.com/blog/nvidia-blackwell-ultra-sets-new-inference-records-in-mlperf-debut), *published*; length from [HPCwire](https://hpcwire.com/2025/09/10/mlperf-inference-v5-1-results-land-with-new-benchmarks-and-record-participation), *secondary* |
+| same | B200 (8-GPU system) | 7,015 | ≈6,500 | [NVIDIA, MLPerf v6.1](https://developer.nvidia.com/deep-learning-performance-training-inference/ai-inference), *published* |
+| DeepSeek-R1-0528; 1,024 in / 32,768 out; no latency target (maximum throughput, an upper bound) | H200 FP8, TensorRT-LLM | 438 | ≈48 | [TensorRT-LLM perf overview, 2026-12-12](https://nvidia.github.io/TensorRT-LLM/latest/developer-guide/perf-overview.html), *published* |
+| same | B200 FP4, TensorRT-LLM | 1,451 | ≈159 | same |
+
+The line sits below **every published capacity at a latency target by at least about 500×**, and by 10⁴ to 10⁶× for chat and summary shapes on Blackwell *(inferred)*. In token terms, one gpt-oss-120b request an hour is about 0.35 output tokens/s, **roughly 0.01% of one H200** *(inferred)*. Only extreme reasoning output comes close. At 32,768 output tokens an H200's maximum throughput is about 48 requests per GPU-hour, so one request an hour is still about 2% of what the GPU can do *(inferred)*. One caveat: whether MLPerf counts output tokens only or input plus output was not confirmed. If it counts both, the MLPerf rows fall 5–12× and the conclusion holds. The scale also shifts under the line. At equal software, B200 at FP4 delivers **3.0–5.5×** the per-GPU output of H100 at FP8 ([TensorRT-LLM perf overview, 2026-12-12](https://nvidia.github.io/TensorRT-LLM/latest/developer-guide/perf-overview.html), *published*; ratios *inferred*). Software alone raised GB300 DeepSeek-R1 server throughput 2.77× between MLPerf v5.1 and v6.0 ([NVIDIA, 2026-04-01](https://developer.nvidia.com/blog/nvidia-extreme-co-design-delivers-new-mlperf-inference-records/), *published*). A fixed requests-per-GPU line therefore means something different on each GPU generation and each engine release *(inferred)*.
