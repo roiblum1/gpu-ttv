@@ -859,6 +859,8 @@ class Settings(BaseSettings):
     `scan_log` logs each workload, power and waste per network every scan (ADR-0011).
     `network` names this install's network and `export` publishes its results as
     `ttv_export_*` metrics for another network to import (ADR-0012).
+    `liveness_stall_after` is how long the scan loop may make no progress before `/healthz` fails
+    and the kubelet restarts the engine (ADR-0007).
     """
 
     model_config = SettingsConfigDict(env_prefix="TTV_", env_file=".env", extra="ignore")
@@ -874,6 +876,7 @@ class Settings(BaseSettings):
     dry_run: bool = True
     http_timeout_seconds: float = 30.0
     scan_interval_seconds: int = Field(default=300, ge=30)
+    liveness_stall_after: timedelta = timedelta(minutes=30)
     power_history: timedelta = timedelta(days=400)
     scan_log: bool = True
     network: str | None = Field(default=None, pattern=NETWORK_NAME)
@@ -902,7 +905,9 @@ class Settings(BaseSettings):
         """
         return None if isinstance(value, str) and not value.strip() else value
 
-    @field_validator("detail_ttl", "tombstone_after", "power_history", mode="before")
+    @field_validator(
+        "detail_ttl", "tombstone_after", "power_history", "liveness_stall_after", mode="before"
+    )
     @classmethod
     def _parse_durations(cls, value: Any) -> Any:
         """
@@ -915,6 +920,21 @@ class Settings(BaseSettings):
             Any: A timedelta when the value looked like a duration, else the value unchanged.
         """
         return parse_duration(value) if isinstance(value, str) and _DURATION.match(value) else value
+
+    @model_validator(mode="after")
+    def _stall_spans_two_scans(self) -> Settings:
+        """
+        Refuse a liveness window that a healthy loop could miss between two scans.
+
+        Returns:
+            Settings: The settings, unchanged.
+
+        Raises:
+            ValueError: If `liveness_stall_after` is shorter than two scan intervals.
+        """
+        if self.liveness_stall_after < timedelta(seconds=2 * self.scan_interval_seconds):
+            raise ValueError("TTV_LIVENESS_STALL_AFTER must be at least two scan intervals")
+        return self
 
     def serverscan_token(self) -> str | None:
         """

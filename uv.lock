@@ -78,7 +78,7 @@ wheels = [
 
 [[package]]
 name = "gpu-ttv"
-version = "0.13.1"
+version = "0.13.2"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },

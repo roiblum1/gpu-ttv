@@ -136,6 +136,10 @@ grafana:
 5. Changing `report.scope` or `report.mail.recipients` takes effect at the next run after `helm upgrade`; no image build.
 6. Replacing an earlier report CronJob (for example a hand-made `ttv-daily-report`): delete it after the first good run of this one, or managers get two mails.
 
+## Upgrading from 0.13.1
+
+0.13.2 lets the engine survive losing Postgres (ADR-0007, "Losing Postgres"). It reconnects by itself and takes the leader lock back, and the database URL gets keepalives and timeouts unless it sets its own. `/readyz` says when the engine waits for Postgres. `/healthz` now fails when the scan loop makes no progress for `TTV_LIVENESS_STALL_AFTER` (new, default `30m`, at least two scan intervals), so the kubelet restarts a stuck engine. No migration; the metrics between the networks stay format 2.
+
 ## Upgrading from 0.13.0
 
 0.13.1 lines up the brief's table: today's numbers end at the same place on every line, and the change marks sit in their own slot. Nothing else changes.

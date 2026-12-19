@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -9,6 +11,7 @@ from pathlib import Path
 from typing import Any, LiteralString, cast
 
 import psycopg
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
@@ -26,6 +29,25 @@ type IdleFloorValue = tuple[float | None, bool]
 # One active engine: a session-level advisory lock on this key (AGENT.md §20.1).
 LEADER_LOCK_KEY = 7_211_042_301
 _DICT_ROWS: Any = dict_row  # Any: ty mis-resolves psycopg's row-factory overloads
+# libpq options set unless the URL sets them: find a dead connection within about a minute, and keep
+# an idle one open through firewalls between scans (docs/adr/0007-deployment.md, "Losing Postgres").
+CONNECT_DEFAULTS = {
+    "connect_timeout": "10",
+    "keepalives": "1",
+    "keepalives_idle": "30",
+    "keepalives_interval": "10",
+    "keepalives_count": "3",
+    "tcp_user_timeout": "60000",
+}
+_LEADER_SESSION = "SELECT pid, backend_start FROM pg_stat_activity WHERE pid = pg_backend_pid()"
+# Ends this engine's own earlier session if it still holds the leader lock (same pid and start).
+_END_OWN_LEADER_SESSION = """
+SELECT pg_terminate_backend(a.pid) AS ended
+FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+WHERE l.locktype = 'advisory' AND l.granted AND l.objsubid = 1
+  AND ((l.classid::int8 << 32) | l.objid::int8) = %s
+  AND a.pid = %s AND a.backend_start = %s AND a.pid <> pg_backend_pid()
+"""
 
 _CREATE_MIGRATIONS = """
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -359,14 +381,37 @@ class LedgerState:
 class PostgresStore:
     """The ledger in Postgres; one connection, which also holds the leader lock."""
 
-    def __init__(self, conn: psycopg.AsyncConnection[dict[str, Any]]) -> None:
+    def __init__(
+        self, conn: psycopg.AsyncConnection[dict[str, Any]], conninfo: str | None = None
+    ) -> None:
         """
         Wrap an open connection.
 
         Args:
             conn (psycopg.AsyncConnection[dict[str, Any]]): Connection with dict rows.
+            conninfo (str | None): How to open it again; None disables `reconnect`.
         """
         self.conn = conn
+        self.conninfo = conninfo
+        self.leader_session: tuple[int, datetime] | None = None
+
+    @staticmethod
+    async def _open(conninfo: str) -> psycopg.AsyncConnection[dict[str, Any]]:
+        """
+        Open an autocommit connection with `CONNECT_DEFAULTS` where the URL does not set them.
+
+        Args:
+            conninfo (str): libpq connection string or URL.
+
+        Returns:
+            psycopg.AsyncConnection[dict[str, Any]]: The connection.
+        """
+        given = conninfo_to_dict(conninfo)
+        defaults = {k: v for k, v in CONNECT_DEFAULTS.items() if k not in given}
+        conn = await psycopg.AsyncConnection.connect(
+            make_conninfo(conninfo, **defaults), row_factory=_DICT_ROWS, autocommit=True
+        )
+        return cast("psycopg.AsyncConnection[dict[str, Any]]", conn)
 
     @classmethod
     async def connect(cls, conninfo: str) -> PostgresStore:
@@ -379,14 +424,43 @@ class PostgresStore:
         Returns:
             PostgresStore: The store.
         """
-        conn = await psycopg.AsyncConnection.connect(
-            conninfo, row_factory=_DICT_ROWS, autocommit=True
-        )
-        return cls(cast("psycopg.AsyncConnection[dict[str, Any]]", conn))
+        return cls(await cls._open(conninfo), conninfo)
 
     async def close(self) -> None:
         """Close the connection, releasing the leader lock."""
         await self.conn.close()
+
+    async def alive(self, timeout_seconds: float = 10.0) -> bool:
+        """
+        Check that the connection still answers a query.
+
+        Args:
+            timeout_seconds (float): How long to wait for the answer.
+
+        Returns:
+            bool: False when the connection is closed, broken, fails or does not answer in time.
+        """
+        if self.conn.closed or self.conn.broken:
+            return False
+        try:
+            await asyncio.wait_for(self.conn.execute("SELECT 1"), timeout_seconds)
+        except (psycopg.Error, OSError, TimeoutError):
+            return False
+        return True
+
+    async def reconnect(self) -> None:
+        """
+        Replace the connection with a new one; the leader lock is not carried over.
+
+        Raises:
+            RuntimeError: If the store was not opened with `connect`.
+            psycopg.OperationalError: If Postgres cannot be reached.
+        """
+        if self.conninfo is None:
+            raise RuntimeError("this store was not opened with connect() and cannot reconnect")
+        with contextlib.suppress(psycopg.Error, OSError):
+            await self.conn.close()
+        self.conn = await self._open(self.conninfo)
 
     async def _all(self, sql: LiteralString, params: Any = None) -> list[dict[str, Any]]:
         """
@@ -453,7 +527,34 @@ class PostgresStore:
             bool: True if this connection now holds the lock.
         """
         row = await self._one("SELECT pg_try_advisory_lock(%s) AS ok", (LEADER_LOCK_KEY,))
-        return bool(row["ok"])
+        if not row["ok"]:
+            return False
+        session = await self._one(_LEADER_SESSION)
+        self.leader_session = (session["pid"], session["backend_start"])
+        return True
+
+    async def reclaim_leadership(self) -> bool:
+        """
+        Take the leader lock on a new connection, ending this engine's own lost session first.
+
+        Postgres may keep a session whose network path died, and its lock, for hours.
+
+        Returns:
+            bool: True if this connection now holds the lock.
+        """
+        if await self.try_acquire_leadership():
+            return True
+        if self.leader_session is None:
+            return False
+        pid, started = self.leader_session
+        ended = await self._all(_END_OWN_LEADER_SESSION, (LEADER_LOCK_KEY, pid, started))
+        if not any(r["ended"] for r in ended):
+            return False
+        for _ in range(50):  # the ended session releases the lock within moments
+            await asyncio.sleep(0.1)
+            if await self.try_acquire_leadership():
+                return True
+        return False
 
     async def sync_objectives(self, policy: Policy) -> None:
         """

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -13,38 +13,94 @@ from prometheus_client import make_asgi_app
 from ttv.engine import Engine
 
 
-def create_app(engine: Engine, scan_interval: timedelta) -> FastAPI:
+def _now() -> datetime:
+    """
+    The current time in UTC.
+
+    Returns:
+        datetime: Now.
+    """
+    return datetime.now(UTC)
+
+
+@dataclass
+class LoopHealth:
+    """
+    What the scan loop tells the probes (docs/adr/0007-deployment.md, "Losing Postgres").
+
+    `stall_after` is how long the loop may go without progress before liveness fails.
+    """
+
+    stall_after: timedelta
+    last_progress: datetime = field(default_factory=_now)
+    waiting_for: str | None = None
+    waiting_since: datetime | None = None
+
+    def beat(self) -> None:
+        """Record that the loop made progress: a scan ended or a reconnect was tried."""
+        self.last_progress = _now()
+
+    def wait(self, reason: str) -> None:
+        """
+        Record why the loop cannot scan now, keeping the time it started waiting.
+
+        Args:
+            reason (str): What it waits for, such as "database unavailable".
+        """
+        if self.waiting_since is None:
+            self.waiting_since = _now()
+        self.waiting_for = reason
+
+    def resume(self) -> None:
+        """Record that the loop can scan again."""
+        self.waiting_for = None
+        self.waiting_since = None
+
+
+def create_app(
+    engine: Engine, scan_interval: timedelta, health: LoopHealth | None = None
+) -> FastAPI:
     """
     Build the API around a running engine.
 
     Args:
         engine (Engine): The engine whose last scan is served.
         scan_interval (timedelta): Expected time between scans, for readiness.
+        health (LoopHealth | None): The scan loop's state; None: a loop that never stalls.
 
     Returns:
         FastAPI: The application.
     """
     app = FastAPI(title="ttv-engine", docs_url=None, redoc_url=None, openapi_url=None)
     app.mount("/metrics", make_asgi_app(registry=engine.metrics.registry))
+    loop = health or LoopHealth(stall_after=timedelta.max)
 
     @app.get("/healthz")
-    async def healthz() -> dict[str, str]:
+    async def healthz() -> JSONResponse:
         """
-        Liveness: the process is serving.
+        Liveness: the scan loop made progress within `stall_after`.
 
         Returns:
-            dict[str, str]: Always ok.
+            JSONResponse: 200 when it did, 503 when it is stuck, so the kubelet restarts the pod.
         """
-        return {"status": "ok"}
+        age = _now() - loop.last_progress
+        if age > loop.stall_after:
+            body = {"status": "stalled", "seconds_since_progress": int(age.total_seconds())}
+            return JSONResponse(body, status_code=503)
+        return JSONResponse({"status": "ok"})
 
     @app.get("/readyz")
     async def readyz() -> JSONResponse:
         """
-        Readiness: a scan finished within three intervals.
+        Readiness: Postgres is reachable, and a scan finished within three intervals.
 
         Returns:
-            JSONResponse: 200 when ready, 503 otherwise, with the last scan's summary.
+            JSONResponse: 200 when ready, 503 otherwise, with the reason or the last scan's summary.
         """
+        if loop.waiting_for is not None:
+            since = loop.waiting_since or _now()
+            body = {"ready": False, "reason": loop.waiting_for, "since": since.isoformat()}
+            return JSONResponse(body, status_code=503)
         report = engine.last_report
         if report is None:
             return JSONResponse({"ready": False, "reason": "no scan yet"}, status_code=503)

@@ -80,6 +80,7 @@
         "TTV_OWNER_LOOKUP_CONCURRENCY": {"type": ["integer", "string"]},
         "TTV_HTTP_TIMEOUT_SECONDS": {"type": ["number", "string"]},
         "TTV_SCAN_INTERVAL_SECONDS": {"type": ["integer", "string"]},
+        "TTV_LIVENESS_STALL_AFTER": {"type": ["number", "string"]},
         "TTV_DETAIL_TTL": {"type": ["number", "string"]},
         "TTV_DETAIL_MAX_PER_SCAN": {"type": ["integer", "string"]},
         "TTV_DETAIL_CONCURRENCY": {"type": ["integer", "string"]},

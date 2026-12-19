@@ -97,6 +97,7 @@ pricing:
 # TTV_SCAN_INTERVAL_SECONDS and TTV_UNKNOWN_GRACE_SCANS (docs/runbooks.md).
 settings: {}
 #  TTV_SCAN_INTERVAL_SECONDS: 300
+#  TTV_LIVENESS_STALL_AFTER: 30m  # at least two scan intervals
 #  TTV_DETAIL_MAX_PER_SCAN: 1000
 #  TTV_PRICING_SNAPSHOT: ""
 #  TTV_POWER_HISTORY: 400d     # GPU power readings of the Power page (ADR-0010)
@@ -121,11 +122,14 @@ engine:
   startupProbe:
     periodSeconds: 10
     failureThreshold: 360
+  # /healthz is 503 when the scan loop made no progress for TTV_LIVENESS_STALL_AFTER (default 30m), so
+  # the kubelet restarts a stuck engine. A lost Postgres is reconnected in the process (ADR-0007).
   livenessProbe:
     periodSeconds: 30
     timeoutSeconds: 5
     failureThreshold: 3
-  # /readyz is 503 until the first scan finishes and when the last scan failed or is 3 intervals old.
+  # /readyz is 503 until the first scan finishes, when the last scan failed or is 3 intervals old, and
+  # while Postgres is unreachable or another engine took the leader lock during a reconnect.
   readinessProbe:
     periodSeconds: 30
     timeoutSeconds: 5

@@ -9,10 +9,11 @@ import sys
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import PackageNotFoundError, version
 
+import psycopg
 import structlog
 import uvicorn
 
-from ttv.api import create_app
+from ttv.api import LoopHealth, create_app
 from ttv.config import (
     ClusterConnection,
     Policy,
@@ -191,12 +192,13 @@ async def _run(args: argparse.Namespace) -> int:
             )
             return 0 if report.status != "failed" else 1
         interval = settings.scan_interval_seconds
-        app = create_app(engine, timedelta(seconds=interval))
+        health = LoopHealth(stall_after=settings.liveness_stall_after)
+        app = create_app(engine, timedelta(seconds=interval), health)
         config = uvicorn.Config(
             app, host=settings.api_host, port=settings.api_port, log_config=None
         )
         server = uvicorn.Server(config)
-        await asyncio.gather(server.serve(), _loop(engine, interval))
+        await asyncio.gather(server.serve(), _loop(engine, interval, store, health))
         return 0
     finally:
         await source.aclose()
@@ -269,22 +271,64 @@ def _cluster_sources(
     ]
 
 
-async def _loop(engine: Engine, interval: int) -> None:
+async def _loop(
+    engine: Engine, interval: int, store: PostgresStore | None, health: LoopHealth
+) -> None:
     """
-    Scan forever; one failed scan never stops the loop.
+    Scan forever; one failed scan never stops the loop, and a lost database is reconnected.
 
     Args:
         engine (Engine): The engine.
         interval (int): Seconds between scan starts.
+        store (PostgresStore | None): The ledger, checked before each scan and after a crash.
+        health (LoopHealth): Where the loop reports progress and waits to the probes.
     """
     while True:
         loop_start = asyncio.get_running_loop().time()
+        if store and not await store.alive():
+            await _recover(store, health)
         try:
             await engine.run_once()
         except Exception:
             log.exception("scan.crashed")
+            if store and not await store.alive():
+                await _recover(store, health)
+        health.beat()
         elapsed = asyncio.get_running_loop().time() - loop_start
         await asyncio.sleep(max(1.0, interval - elapsed))
+
+
+async def _recover(store: PostgresStore, health: LoopHealth, max_delay: float = 60.0) -> None:
+    """
+    Reconnect to Postgres and take the leader lock back, retrying with backoff until both work.
+
+    Args:
+        store (PostgresStore): The store whose connection was lost.
+        health (LoopHealth): Not ready while this runs; each attempt counts as progress.
+        max_delay (float): Longest wait between attempts, in seconds.
+    """
+    log.warning("db.disconnected", effect="no scan until Postgres is back")
+    health.wait("database unavailable")
+    delay = 1.0
+    while True:
+        try:
+            await store.reconnect()
+            if await store.reclaim_leadership():
+                break
+            health.wait("another engine holds the leader lock")
+            log.info("engine.standby", reason="another engine holds the leader lock")
+        except (psycopg.Error, OSError) as e:
+            health.wait("database unavailable")
+            log.warning("db.reconnect_failed", error=str(e), retry_in_seconds=delay)
+        health.beat()
+        await asyncio.sleep(delay)
+        delay = min(2 * delay, max_delay)
+    since = health.waiting_since
+    health.resume()
+    log.info(
+        "db.reconnected",
+        down_seconds=int((datetime.now(UTC) - since).total_seconds()) if since else None,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:

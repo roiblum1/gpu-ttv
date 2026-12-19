@@ -2,7 +2,8 @@
 
 - **Status:** accepted 2026-10-31 (R1 slice 5).
   - **Updated 2026-11-25** ([ADR-0008](0008-drop-dc-stage-and-collector.md)): the collector workload, its values, secrets and egress were removed, so the image has two entry points and the chart one workload. All the `lab-tested` evidence below dates from October 2026 and predates this change; the sandbox and the workshop cluster it used no longer exist. The collector was never lab-tested.
-  - `fixture-tested`: `tests/test_helm_charts.py`, `tests/test_deploy_packaging.py`, `tests/test_api_decisions.py`.
+  - **Updated 2026-12-19:** losing Postgres. The engine reconnects in the process, liveness fails only when the scan loop is stuck, and readiness says when Postgres is gone. See "Losing Postgres" below. Prompted by two incidents in which the engine lost its Postgres connection.
+  - `fixture-tested`: `tests/test_helm_charts.py`, `tests/test_deploy_packaging.py`, `tests/test_api_decisions.py`, `tests/test_db_reconnect.py` (the reconnect and lock takeover against a throwaway Postgres 17).
   - `lab-tested`, on a laptop (podman 6.1, arm64; Helm 4.3.1):
     - the image built with the network off, from a wheelhouse;
     - all three entry points of the time (`ttv-engine`, `ttv-collector`, `ttv-pricing`) ran with a read-only root filesystem, an arbitrary UID and no network;
@@ -57,7 +58,8 @@
 - **`strategy: Recreate`.** A new pod waits for the old pod's lock, so a rolling update could never become ready.
 - **Probes:**
   - `startupProbe` on `/healthz` with a long window (1 h by default). A replica waiting for the lock serves no HTTP yet (`main.py` takes the lock before starting the API), and the startup probe keeps liveness from killing it.
-  - `livenessProbe` on `/healthz` and `readinessProbe` on `/readyz`.
+  - `livenessProbe` on `/healthz`: 503 when the scan loop made no progress for `TTV_LIVENESS_STALL_AFTER` (30 min by default, at least two scan intervals), so the kubelet restarts a stuck engine.
+  - `readinessProbe` on `/readyz`: 503 until the first scan, when the last scan failed or is three intervals old, and while the loop waits for Postgres or for the leader lock.
 - **Service and ServiceMonitor.** The Service serves the API and `/metrics`. The ServiceMonitor is optional and scrapes `/metrics/`, because `/metrics` answers 307 to `/metrics/` (the ASGI mount, seen 2026-10-31).
 
 **No collector workload.** Until 2026-11-25 the chart also rendered a collector Deployment when `collector.managers` listed a manager. It was removed with the collector (ADR-0008).
@@ -142,6 +144,22 @@ On GitHub, `.github/workflows/ci.yml` runs the same gate. `.github/workflows/rel
 Until v0.3.0 the release also built the offline bundle (`make-bundle.sh --image ghcr.io/…@<digest>`, split into parts under 2 GiB). The user removed it on 2026-11-26 ("I only retrieve the gpu-ttv image"): it took most of the release's 30 minutes. `make-bundle.sh` still builds one by hand, with the same digest check.
 
 Every action is pinned by commit (tested). The package is public, so pulling needs no token. Inside an air gap nothing comes from GHCR directly: the image is copied in by digest, or a hand-built bundle carries everything.
+
+### Losing Postgres
+
+Before 2026-12-19 the engine opened one connection at startup and never replaced it. When Postgres dropped it, every scan failed on the dead connection. `/readyz` turned 503, but readiness never restarts a pod, and `/healthz` always answered 200. So the engine ran on without scanning until someone restarted it.
+
+**The connection:**
+- Unless `TTV_DATABASE_URL` sets them, the engine adds `connect_timeout=10`, TCP keepalives (30 s idle, then 3 probes 10 s apart) and `tcp_user_timeout=60000`. A dead connection then fails within about a minute instead of hanging. The keepalives also keep an idle connection open through firewalls between scans.
+
+**Reconnecting, in the scan loop (`main.py`):**
+- Before each scan, and right after a scan that crashed, the loop checks the connection with `SELECT 1`. It waits 10 s for the answer, plus a few seconds while psycopg cancels the query: 15 s against a frozen Postgres 17 container on 2026-12-19.
+- If the check fails, it opens a new connection and takes the leader lock again. It retries after 1, 2, 4… s, up to 60 s, until both work, and logs `db.disconnected`, `db.reconnect_failed` and `db.reconnected`.
+- The leader lock is a session lock, so it does not move to the new connection. Postgres can keep the lost session, and its lock, until it notices the peer is gone, which takes hours with default server keepalives. The engine ends that session itself (`pg_terminate_backend`), but only the session it recorded when it took the lock, matched by pid and start time. Ending a session of the same role needs no superuser. Another engine's session is never ended. If another engine holds the lock, this one waits as a standby.
+
+**The probes:**
+- `/readyz` is 503 while the loop waits, with the reason (`database unavailable`, or `another engine holds the leader lock`) and since when.
+- Every reconnect attempt counts as progress, so liveness does not restart the engine during a Postgres outage. A restart could not bring Postgres back, and the restarted engine would only wait for it again. Liveness fails only when the loop itself is stuck.
 
 ### `GET /decisions`
 
