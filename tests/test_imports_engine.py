@@ -222,7 +222,7 @@ def test_a_server_retires_only_from_its_own_networks_complete_listing(policy: Po
 
 
 @pytest.mark.parametrize("fresh", [True, False])
-def test_power_comes_from_fresh_reads_only(fresh: bool) -> None:
+def test_power_and_hours_come_from_fresh_reads_only(fresh: bool) -> None:
     merged = merge_imports(
         [ImportView("network2", at(0), fresh, 0 if fresh else 1)],
         local=set(),
@@ -232,6 +232,7 @@ def test_power_comes_from_fresh_reads_only(fresh: bool) -> None:
         policy_version="test-1",
     )
     assert [p.observed_at for p in merged.power] == ([T0 + timedelta(minutes=7)] if fresh else [])
+    assert len(merged.serving_hours) == (2 if fresh else 0), "hours, like power, only when read"
     assert len(merged.workloads) == 2, "workloads stay through a short outage, like kube reads"
 
 

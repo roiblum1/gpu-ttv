@@ -12,7 +12,7 @@ from ttv.export import Handoff
 from ttv.identity import IdentityConflict
 from ttv.models import Bucket, Category, Decision, Reason
 from ttv.networks import PowerRow
-from ttv.store import AssetRow, KnownAsset, Milestone, WorkloadRow
+from ttv.store import AssetRow, KnownAsset, Milestone, ServingHour, WorkloadRow
 
 
 @dataclass(frozen=True)
@@ -46,6 +46,8 @@ class Merged:
         milestones (list[Milestone]): Their first-time facts.
         workloads (list[WorkloadRow]): Their workloads.
         power (list[PowerRow]): Their power rows (fresh imports only, at this scan's time).
+        serving_hours (list[ServingHour]): Their served models' recent full hours (fresh imports
+            only; ADR-0012, 0.14.0).
         clusters (dict[str, str]): Their cluster → network.
         members (dict[str, str]): Server → network, for every server an import used this scan.
         listed (dict[str, set[str]]): Network → every server it lists, only for fresh results of a
@@ -60,6 +62,7 @@ class Merged:
     milestones: list[Milestone] = field(default_factory=list)
     workloads: list[WorkloadRow] = field(default_factory=list)
     power: list[PowerRow] = field(default_factory=list)
+    serving_hours: list[ServingHour] = field(default_factory=list)
     clusters: dict[str, str] = field(default_factory=dict)
     members: dict[str, str] = field(default_factory=dict)
     listed: dict[str, set[str]] = field(default_factory=dict)
@@ -80,7 +83,7 @@ def merge_imports(
     Add each import's servers to this scan; a server this network lists keeps its own record.
 
     An import that failed `grace` scans in a row turns every server it is known for unknown
-    (`SOURCE_STALE`), never zero, and adds no workloads or power.
+    (`SOURCE_STALE`), never zero, and adds no workloads, power or hours.
 
     Args:
         views (Sequence[ImportView]): The imports, any order.
@@ -122,6 +125,7 @@ def merge_imports(
         out.clusters |= dict.fromkeys(h.clusters(), n)
         if view.fresh:
             out.power += [dataclasses.replace(p, observed_at=now) for p in h.power]
+            out.serving_hours += h.serving_hours
             if h.complete and h.listing_complete:
                 out.listed[n] = set(h.decisions) | set(h.carried)
     return out

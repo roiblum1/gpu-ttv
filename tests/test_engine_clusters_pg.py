@@ -16,6 +16,7 @@ from conftest import DSN, T0, server
 from test_engine_pg import Clock, FakeSource, hours, rows
 from ttv.config import ClusterConnection, Policy
 from ttv.engine import ClusterSources, Engine
+from ttv.export import PREFIX, ExportCollector, decode
 from ttv.metrics import EngineMetrics
 from ttv.models import (
     ClusterNode,
@@ -29,6 +30,7 @@ from ttv.models import (
 from ttv.queries import IDLE_GPU_HOURS_BY_OWNER
 from ttv.sources.http import SourceError, SourceErrorKind
 from ttv.sources.pod_metrics import MetricsTarget, PodMetricsRead
+from ttv.sources.thanos import Sample
 from ttv.store import PostgresStore
 
 pytestmark = pytest.mark.skipif(not DSN, reason="TTV_TEST_DSN not set")
@@ -165,6 +167,7 @@ def engine_for(
     sources: ClusterSources,
     *,
     dry_run: bool = False,
+    exporter: ExportCollector | None = None,
 ) -> Engine:
     """An engine observing one cluster, grace 2."""
     return Engine(
@@ -177,6 +180,7 @@ def engine_for(
         tombstone_after=timedelta(hours=24),
         clusters=[sources],
         clock=clock,
+        exporter=exporter,
     )
 
 
@@ -353,6 +357,39 @@ async def test_tokens_and_the_hourly_history_are_kept(store: PostgresStore, poli
             "complete": True,
         },
     ]  # fmt: skip; the first scan's hour has no baseline, so nothing is known and no row
+
+
+async def test_an_exporting_network_sends_its_recent_hours(
+    store: PostgresStore, policy: Policy
+) -> None:
+    """0.14.0 (ADR-0012): network2's last full hours reach network1 with the scan results."""
+    await store.sync_objectives(policy)
+    await store.conn.execute(
+        "INSERT INTO serving_hourly VALUES ('elsewhere', 'a/B/c', %s, 9, NULL, 1, true, %s)",
+        (T0 + timedelta(hours=5), T0),
+    )  # another network's cluster, imported earlier: never sent back
+    source, clock = FakeSource(), Clock()
+    source.answers = [[installed()]] * 4
+    metrics = FakePodMetrics({"qwen-kserve-84fd6f5c76-abcde": 100.0}, tokens_each=50.0)
+    sources = ClusterSources(conn(), FakeKube(kube(model_pod())), FakeThanos(thanos()), metrics)
+    exporter = ExportCollector("0.14.0")
+    engine = engine_for(store, policy, source, clock, sources, dry_run=True, exporter=exporter)
+    await engine.run_once()
+    for hour, value in ((1, 130.0), (7, 160.0), (8, 170.0)):
+        metrics.answers = [{"qwen-kserve-84fd6f5c76-abcde": value}]
+        clock.now = T0 + timedelta(hours=hour)
+        await engine.run_once()
+    got = decode(
+        {
+            f.name.removeprefix(PREFIX): [Sample(s.labels, s.value) for s in f.samples]
+            for f in exporter.collect()
+        },
+        network="network2",
+    )
+    assert [(h.cluster, h.hour, h.requests, h.tokens) for h in got.serving_hours] == [
+        (CLUSTER, T0 + timedelta(hours=6), 30.0, 1500.0),
+        (CLUSTER, T0 + timedelta(hours=7), 10.0, 500.0),
+    ], "only the last 6 full hours (not T0's), and only this network's own clusters"
 
 
 async def test_a_model_with_a_counter_at_zero_is_apply_waste(

@@ -136,6 +136,13 @@ grafana:
 5. Changing `report.scope` or `report.mail.recipients` takes effect at the next run after `helm upgrade`; no image build.
 6. Replacing an earlier report CronJob (for example a hand-made `ttv-daily-report`): delete it after the first good run of this one, or managers get two mails.
 
+## Upgrading from 0.13.2
+
+0.14.0 sends network2's hourly request history and its output tokens to network1 (ADR-0012, 0.14.0 amendment). Before, "Requests per hour, by model" on the Apply page showed nothing for network2's models, and "Output tokens, last 24 h" was empty for them.
+- **Upgrade network1 first, then network2.** The metrics between the networks are now format 3. A 0.14.0 network1 still reads a 0.13.x network2 (format 2, without hours or tokens), so there is no gap. A 0.13.x network1 does not read a 0.14.0 network2: its servers would turn "No data" after the grace scans.
+- Network2 publishes about 30 more series per served model (`ttv_export_serving_hour`: the last 6 full hours). If your Prometheus has a per-scrape sample limit, check it still fits. Your forwarding must carry the new series too; a name list of `ttv_export_.*` already does.
+- After both are upgraded, network2's last 6 full hours appear on network1 within one scan; older network2 hours stay in network2's own database. No migration, no setting.
+
 ## Upgrading from 0.13.1
 
 0.13.2 lets the engine survive losing Postgres (ADR-0007, "Losing Postgres"). It reconnects by itself and takes the leader lock back, and the database URL gets keepalives and timeouts unless it sets its own. `/readyz` says when the engine waits for Postgres. `/healthz` now fails when the scan loop makes no progress for `TTV_LIVENESS_STALL_AFTER` (new, default `30m`, at least two scan intervals), so the kubelet restarts a stuck engine. No migration; the metrics between the networks stay format 2.

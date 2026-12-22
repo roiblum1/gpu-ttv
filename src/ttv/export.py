@@ -15,9 +15,10 @@ from prometheus_client.registry import Collector
 
 from ttv.models import Bucket, Category, Decision, Reason, Stage, StageClock
 from ttv.networks import PowerRow
-from ttv.store import AssetRow, Milestone, WorkloadRow
+from ttv.store import AssetRow, Milestone, ServingHour, WorkloadRow
 
-FORMAT = "2"
+FORMAT = "3"
+READS = frozenset({"2", FORMAT})  # format 2 lacks tokens and hours: a 0.14 network1 upgrades first
 PREFIX = "ttv_export_"
 FAMILIES: dict[str, tuple[str, ...]] = {
     "info": ("format", "version"),
@@ -69,6 +70,7 @@ FAMILIES: dict[str, tuple[str, ...]] = {
         "field",
     ),
     "power": ("ttv_cluster", "gpu_model", "field"),
+    "serving_hour": ("ttv_cluster", "holder_ref", "slot", "field"),
 }
 _HELP = {
     "info": "gpu-ttv export format and release (ADR-0012).",
@@ -80,6 +82,7 @@ _HELP = {
     "milestone": "A server's first-time lifecycle fact, Unix seconds.",
     "workload": "One field of a GPU-holding workload (workloads_now).",
     "power": "One field of a cluster's GPU power per card model (gpu_power_samples).",
+    "serving_hour": "One field of a served model's requests in one clock hour (serving_hourly).",
 }
 WORKLOAD_FIELDS = (
     "gpus",
@@ -96,10 +99,15 @@ WORKLOAD_FIELDS = (
     "gpu_power_avg",
     "gpu_power_work_avg",
     "since",
+    "tokens_window",
+    "tokens_recent",
+    "tokens_complete",
 )
-_BOOL_FIELDS = frozenset({"window_complete", "recent_complete"})
+_BOOL_FIELDS = frozenset({"window_complete", "recent_complete", "tokens_complete"})
 POWER_FIELDS = ("gpus", "watts", "rated_gpus", "rated_draw", "rated_watts")
-_COUNTS = ("assets", "carried", "buckets", "workloads", "power")
+HOUR_FIELDS = ("hour", "requests", "tokens", "gpus", "complete")  # tokens only when known
+EXPORT_HOURS = 6  # full hours sent each scan; a slot label keeps the series from churning
+_COUNTS = ("assets", "carried", "buckets", "workloads", "power", "serving_hours")
 
 
 class HandoffError(ValueError):
@@ -121,6 +129,7 @@ class Handoff:
         milestones (tuple[Milestone, ...]): First-time facts (never `first_seen`).
         workloads (tuple[WorkloadRow, ...]): GPU-holding workloads.
         power (tuple[PowerRow, ...]): GPU power per cluster and card model.
+        serving_hours (tuple[ServingHour, ...]): Served models' last `EXPORT_HOURS` full hours.
         complete (bool): Decoding only: every declared series arrived and every server agreed.
         inconsistent (frozenset[str]): Decoding only: servers carried because their series
             disagreed (for example mid-way through a change).
@@ -135,6 +144,7 @@ class Handoff:
     milestones: tuple[Milestone, ...] = ()
     workloads: tuple[WorkloadRow, ...] = ()
     power: tuple[PowerRow, ...] = ()
+    serving_hours: tuple[ServingHour, ...] = ()
     complete: bool = True
     inconsistent: frozenset[str] = field(default_factory=frozenset)
 
@@ -143,9 +153,10 @@ class Handoff:
         Every cluster name the results mention.
 
         Returns:
-            set[str]: Bucket, evidence, workload and power clusters.
+            set[str]: Bucket, evidence, workload, power and hourly-history clusters.
         """
         names = {w.cluster for w in self.workloads} | {p.cluster for p in self.power}
+        names |= {h.cluster for h in self.serving_hours}
         for d in self.decisions.values():
             for b in d.buckets:
                 names |= {
@@ -271,6 +282,17 @@ def encode(h: Handoff, version: str) -> list[Metric]:
     for p in h.power:
         for name in POWER_FIELDS:
             fams["power"].add_metric([p.cluster, p.gpu_model, name], float(getattr(p, name)))
+    for hour in h.serving_hours:
+        labels = [hour.cluster, hour.holder_ref, _slot(hour.hour)]
+        for name, value in (
+            ("hour", _stamp(hour.hour)),
+            ("requests", hour.requests),
+            ("tokens", hour.tokens),
+            ("gpus", hour.gpus),
+            ("complete", float(hour.complete)),
+        ):
+            if value is not None:
+                fams["serving_hour"].add_metric([*labels, name], float(value))
     scan = {
         "observed_at": _stamp(h.observed_at),
         "listing_complete": float(h.listing_complete),
@@ -280,10 +302,24 @@ def encode(h: Handoff, version: str) -> list[Metric]:
         "buckets": buckets,
         "workloads": len(h.workloads),
         "power": len(h.power),
+        "serving_hours": len(h.serving_hours),
     }
     for name, value in scan.items():
         fams["scan"].add_metric([name], value)
     return list(fams.values())
+
+
+def _slot(hour: datetime) -> str:
+    """
+    The `slot` label of an hour: the same series carries every `EXPORT_HOURS`-th hour.
+
+    Args:
+        hour (datetime): Start of the hour.
+
+    Returns:
+        str: `0` to `EXPORT_HOURS - 1`.
+    """
+    return str(int(_stamp(hour)) // 3600 % EXPORT_HOURS)
 
 
 def _flag(value: bool) -> str:
@@ -420,7 +456,7 @@ def decode(series: Mapping[str, Sequence[Series]], *, network: str) -> Handoff:
         Handoff: The results; servers whose series disagree are carried, not classified.
 
     Raises:
-        HandoffError: No results, another format, or no scan time.
+        HandoffError: No results, a format this release cannot read, or no scan time.
     """
     formats = sorted({_get(s, "format") or "" for s in series.get("info", ())})
     if not formats:
@@ -428,8 +464,10 @@ def decode(series: Mapping[str, Sequence[Series]], *, network: str) -> Handoff:
             f"no {PREFIX}info series for {network}: is TTV_EXPORT on there, "
             "and are its metrics scraped and forwarded?"
         )
-    if FORMAT not in formats:
-        raise HandoffError(f"{network} exports format {formats}, this release reads {FORMAT}")
+    if not READS & set(formats):
+        raise HandoffError(
+            f"{network} exports format {formats}, this release reads {sorted(READS)}"
+        )
     scan = {_get(s, "field"): s.value for s in series.get("scan", ())}
     if "observed_at" not in scan:
         raise HandoffError(f"{network} sent no observed_at")
@@ -489,6 +527,7 @@ def decode(series: Mapping[str, Sequence[Series]], *, network: str) -> Handoff:
         milestones=tuple(m for m in milestones if m.asset_id in decisions),
         workloads=_workloads(series.get("workload", ())),
         power=_power(series.get("power", ()), observed_at),
+        serving_hours=_serving_hours(series.get("serving_hour", ())),
         complete=complete,
         inconsistent=frozenset(bad),
     )
@@ -720,3 +759,39 @@ def _power(items: Sequence[Series], observed_at: datetime) -> tuple[PowerRow, ..
             )
         )
     return tuple(out)
+
+
+def _serving_hours(items: Sequence[Series]) -> tuple[ServingHour, ...]:
+    """
+    Hourly-history rows from their per-field series; incomplete or impossible rows are dropped.
+
+    Args:
+        items (Sequence[Series]): `serving_hour` series.
+
+    Returns:
+        tuple[ServingHour, ...]: One row per cluster, model and hour, sorted.
+    """
+    grouped: dict[tuple[str, str, str], dict[str, float]] = defaultdict(dict)
+    for s in items:
+        if _get(s, "ttv_cluster") and _get(s, "holder_ref") and _get(s, "field") in HOUR_FIELDS:
+            key = (s.labels["ttv_cluster"], s.labels["holder_ref"], s.labels.get("slot", ""))
+            grouped[key][s.labels["field"]] = s.value
+    out: dict[tuple[str, str, datetime], ServingHour] = {}
+    for (cluster, holder, _slot_label), v in sorted(grouped.items()):
+        if not {"hour", "requests", "gpus", "complete"} <= set(v):
+            continue
+        if not all(math.isfinite(x) and x >= 0 for x in v.values()):
+            continue
+        hour = _time(v["hour"])
+        if hour.minute or hour.second or hour.microsecond:
+            continue
+        out[(cluster, holder, hour)] = ServingHour(
+            cluster,
+            holder,
+            hour,
+            v["requests"],
+            v.get("tokens"),
+            int(v["gpus"]),
+            v["complete"] == 1,
+        )
+    return tuple(out[k] for k in sorted(out))

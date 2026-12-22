@@ -330,7 +330,8 @@ panels:
   audience: Platform engineers, model owners
   decision: Whether a model's GPUs sit idle for whole hours, and when it is busy.
   definition: Requests per served model per clock hour, from the engine's hourly history (serving_hourly);
-    a rise counts in the hour of the reading that saw it.
+    a rise counts in the hour of the reading that saw it. Network2's rows arrive through the handoff
+    (ADR-0012, format 3, since 0.14.0).
   unit: requests
   numerator: null
   denominator: null
@@ -347,7 +348,7 @@ panels:
   - serving_hourly.holder_ref
   - serving_hourly.cluster
   - cluster_networks.network
-  freshness: Each engine scan rewrites the last full hour.
+  freshness: Each engine scan rewrites the last full hour; network2's last 6 hours arrive with each import.
   baseline: null
   direction: neutral
   thresholds: null

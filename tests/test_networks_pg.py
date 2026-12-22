@@ -224,6 +224,21 @@ async def test_network2_results_land_in_network1s_database_then_turn_unknown(
         r["milestone"]
         for r in await rows(store, "SELECT milestone FROM milestones WHERE asset_id = 'cisco:n2a'")
     } == {"first_seen", "in_serverscan", "node_ready"}
+    hourly = (
+        "SELECT cluster, holder_ref, hour, requests, tokens, gpus, complete, ttv_network(cluster,"
+        " NULL) AS network FROM serving_hourly ORDER BY hour"
+    )
+    assert await rows(store, hourly) == [
+        {"cluster": "net2-a", "holder_ref": "team-a/LLMInferenceService/qwen",
+         "hour": T0 - timedelta(hours=2), "requests": 52.0, "tokens": 2600.0, "gpus": 2,
+         "complete": True, "network": "network2"},
+        {"cluster": "net2-a", "holder_ref": "team-a/LLMInferenceService/qwen",
+         "hour": T0 - timedelta(hours=1), "requests": 40.0, "tokens": None, "gpus": 2,
+         "complete": False, "network": "network2"},
+    ], "0.14.0: network2's hourly history lands next to network1's, under network2"  # fmt: skip
+    assert [r["tokens_window"] for r in await rows(
+        store, "SELECT tokens_window FROM workloads_now WHERE kind = 'serving'"
+    )] == [75000.0], "0.14.0: and its output tokens"  # fmt: skip
 
     for _ in range(2):
         clock.now += timedelta(minutes=5)
@@ -239,6 +254,7 @@ async def test_network2_results_land_in_network1s_database_then_turn_unknown(
     ]
     assert await rows(store, "SELECT * FROM workloads_now") == []
     assert len(await rows(store, "SELECT * FROM gpu_power_samples")) == 1
+    assert len(await rows(store, hourly)) == 2, "history already written stays"
     assert await rows(store, "SELECT gpu_model, idle_watts, estimated FROM gpu_idle_floors") == [
         {"gpu_model": H100, "idle_watts": 80.0, "estimated": False}
     ], "each card in the readings gets its floor from the policy (the user's H100 value)"

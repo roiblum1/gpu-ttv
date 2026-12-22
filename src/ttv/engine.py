@@ -17,7 +17,7 @@ from ttv.classify import SERVERSCAN_SOURCE, ClassifyContext, classify, gpu_count
 from ttv.cluster_view import ClusterView, build_cluster_view, clean_hostname, holder_ref
 from ttv.config import ClusterConnection, ImportConnection, Policy
 from ttv.demand import CounterHistory, PodKey, holder_demand, hour_count
-from ttv.export import ExportCollector, Handoff
+from ttv.export import EXPORT_HOURS, ExportCollector, Handoff
 from ttv.gpu_rows import is_serving_pod
 from ttv.identity import IdentityConflict, build_assets
 from ttv.imports import ImportView, Merged, merge_imports
@@ -394,10 +394,21 @@ class Engine:
         workloads = _workload_rows(decisions)
         found, power = self._networks_and_power(now)
         self._publish(
-            now, fresh_complete and pending == 0, decisions, servers, carry, workloads, power
+            now,
+            fresh_complete and pending == 0,
+            decisions,
+            servers,
+            carry,
+            workloads,
+            power,
+            await self._own_hours(now),
         )
         workloads += imported.workloads
         power += imported.power
+        if store and imported.serving_hours:  # operating state: dry run too (ADR-0012, 0.14.0)
+            await store.record_serving_hours(
+                imported.serving_hours, now=now, prune_before=now - HOURLY_KEEP
+            )
         known = (
             (await store.load_cluster_networks() if store else {})
             | {c: n for c, (n, _) in found.items()}
@@ -736,6 +747,7 @@ class Engine:
         carry: set[str],
         workloads: Sequence[WorkloadRow],
         power: Sequence[PowerRow],
+        hours: Sequence[ServingHour],
     ) -> None:
         """
         Publish this network's own results as `ttv_export_*` metrics (ADR-0012), dry run included.
@@ -748,6 +760,7 @@ class Engine:
             carry (set[str]): Listed servers not classified this scan.
             workloads (Sequence[WorkloadRow]): This network's workloads.
             power (Sequence[PowerRow]): This network's power rows.
+            hours (Sequence[ServingHour]): This network's served models' recent full hours.
         """
         if self.exporter is None:
             return
@@ -767,8 +780,25 @@ class Engine:
                 ),
                 workloads=tuple(workloads),
                 power=tuple(power),
+                serving_hours=tuple(hours),
             )
         )
+
+    async def _own_hours(self, now: datetime) -> list[ServingHour]:
+        """
+        This network's own clusters' last `EXPORT_HOURS` full hours, when it exports (ADR-0012).
+
+        Args:
+            now (datetime): Scan time.
+
+        Returns:
+            list[ServingHour]: The rows; imported clusters' rows are never sent back.
+        """
+        if self.exporter is None or not self.store:
+            return []
+        own = {c.conn.name for c in self.clusters}
+        since = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=EXPORT_HOURS)
+        return [h for h in await self.store.load_serving_hours(since) if h.cluster in own]
 
     async def _record_networks(
         self,

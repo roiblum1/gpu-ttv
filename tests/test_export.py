@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from collections import defaultdict
 from collections.abc import Callable, Mapping
 from datetime import timedelta
@@ -12,6 +13,7 @@ from prometheus_client.core import Metric
 
 from conftest import T0
 from ttv.export import (
+    EXPORT_HOURS,
     FAMILIES,
     PREFIX,
     ExportCollector,
@@ -24,9 +26,10 @@ from ttv.export import (
 from ttv.models import Bucket, Category, Decision, Reason, Stage, StageClock
 from ttv.networks import PowerRow
 from ttv.sources.thanos import Sample
-from ttv.store import AssetRow, Milestone, WorkloadRow
+from ttv.store import AssetRow, Milestone, ServingHour, WorkloadRow
 
 H100 = "NVIDIA H100 80GB HBM3"
+HOUR = timedelta(hours=1)
 QWEN = "team-a/LLMInferenceService/qwen"
 
 
@@ -140,6 +143,9 @@ def results() -> Handoff:
                 gpu_power_avg=0.41,
                 gpu_power_work_avg=0.55,
                 since=T0 - timedelta(days=1),
+                tokens_window=75000.0,
+                tokens_recent=2000.0,
+                tokens_complete=False,
             ),
             WorkloadRow(
                 cluster="net2-a",
@@ -158,6 +164,10 @@ def results() -> Handoff:
             ),
         ),
         power=(PowerRow(T0, "net2-a", H100, 8, 2800.0, 8, 2800.0, 5600.0),),
+        serving_hours=(
+            ServingHour("net2-a", QWEN, T0 - 2 * HOUR, 52.0, 2600.0, 2, True),
+            ServingHour("net2-a", QWEN, T0 - HOUR, 40.0, None, 2, False),
+        ),
     )
 
 
@@ -237,8 +247,9 @@ def test_a_scan_survives_the_trip_with_every_field_the_pages_use() -> None:
     assert [(m.asset_id, m.milestone, m.observed_at, m.lower_bound) for m in got.milestones] == [
         (m.asset_id, m.milestone, m.observed_at, m.lower_bound) for m in sent.milestones
     ]
-    assert got.workloads == sent.workloads
+    assert got.workloads == sent.workloads, "0.14.0: output tokens cross too"
     assert got.power == sent.power
+    assert got.serving_hours == sent.serving_hours, "0.14.0: the hourly history crosses"
     assert got.clusters() == {"net2-a"}
 
 
@@ -330,7 +341,7 @@ def test_a_scrape_sees_the_last_published_scan_whole() -> None:
 
     collector.publish(results())
     first = generate_latest(registry).decode()
-    assert 'ttv_export_info{format="2",version="0.5.0"} 1.0' in first
+    assert 'ttv_export_info{format="3",version="0.5.0"} 1.0' in first
     assert 'asset_id="dell:n2b"' in first
     assert 'ttv_export_carried{asset_id="dell:n2d"} 1.0' in first
 
@@ -347,3 +358,55 @@ def test_a_scrape_sees_the_last_published_scan_whole() -> None:
     text = generate_latest(registry).decode()
     assert 'asset_id="dell:n2b"' not in text, "a server gone from the scan leaves the page"
     assert 'ttv_export_scan{field="assets"} 1.0' in text
+
+
+def test_the_hourly_history_keeps_one_series_per_slot_whatever_the_hour() -> None:
+    """A slot label, not the hour, so network2's Prometheus sees no new series every hour."""
+
+    def slots(start: int) -> set[tuple[str, str]]:
+        hours = tuple(
+            ServingHour("net2-a", QWEN, T0 + (start + i) * HOUR, 1.0, None, 2, True)
+            for i in range(EXPORT_HOURS)
+        )
+        sent = dataclasses.replace(results(), serving_hours=hours)
+        fam = next(f for f in encode(sent, "0.14.0") if f.name == PREFIX + "serving_hour")
+        return {(s.labels["slot"], s.labels["field"]) for s in fam.samples}
+
+    assert len(slots(0)) == EXPORT_HOURS * 4, "hour, requests, gpus, complete; no tokens known"
+    assert slots(0) == slots(1) == slots(EXPORT_HOURS), "the same series, hour after hour"
+
+
+def test_a_format_2_sender_is_still_read_without_tokens_or_hours() -> None:
+    """A 0.14 network1 reads a 0.13 network2, so network1 can be upgraded first."""
+    series = forwarded(encode(results(), "0.14.0"))
+    series["info"] = [Sample({"format": "2", "version": "0.13.2"}, 1.0)]
+    series.pop("serving_hour")
+    series["workload"] = [
+        s for s in series["workload"] if not s.labels["field"].startswith("tokens")
+    ]
+    got = decode(series, network="network2")
+    assert got.serving_hours == ()
+    assert [w.tokens_window for w in got.workloads] == [None, None]
+    assert set(got.decisions) == {"cisco:n2a", "dell:n2b", "dell:n2c"}
+
+
+def test_hours_with_missing_or_impossible_fields_are_dropped() -> None:
+    series = forwarded(
+        encode(results(), "0.14.0"),
+        drop=lambda f, labels: f == "serving_hour"
+        and labels.get("field") == "gpus"
+        and labels.get("slot") == str(int((T0 - HOUR).timestamp()) // 3600 % EXPORT_HOURS),
+    )
+    series["serving_hour"].append(
+        Sample({"ttv_cluster": "net2-a", "holder_ref": "x/y/z", "slot": "0", "field": "hour"},
+               (T0 + timedelta(minutes=30)).timestamp())
+    )  # fmt: skip
+    for field, value in (("requests", 3.0), ("gpus", 1.0), ("complete", 1.0)):
+        series["serving_hour"].append(
+            Sample({"ttv_cluster": "net2-a", "holder_ref": "x/y/z", "slot": "0", "field": field},
+                   value)
+        )  # fmt: skip
+    got = decode(series, network="network2")
+    assert [(h.hour, h.requests) for h in got.serving_hours] == [(T0 - 2 * HOUR, 52.0)], (
+        "a row without its GPUs, or an hour that does not start on the hour, is dropped"
+    )

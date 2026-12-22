@@ -805,6 +805,33 @@ class PostgresStore:
             for r in await self._all(_LOAD_SAMPLES, (since,))
         ]
 
+    async def load_serving_hours(self, since: datetime) -> list[ServingHour]:
+        """
+        Served deployments' hourly counts from `since` on, oldest first (ADR-0012 export).
+
+        Args:
+            since (datetime): First hour start to include.
+
+        Returns:
+            list[ServingHour]: The rows.
+        """
+        return [
+            ServingHour(
+                r["cluster"],
+                r["holder_ref"],
+                r["hour"],
+                r["requests"],
+                r["tokens"],
+                r["gpus"],
+                r["complete"],
+            )
+            for r in await self._all(
+                "SELECT cluster, holder_ref, hour, requests, tokens, gpus, complete"
+                " FROM serving_hourly WHERE hour >= %s ORDER BY hour, cluster, holder_ref",
+                (since,),
+            )
+        ]
+
     async def record_serving_hours(
         self, hours: Sequence[ServingHour], *, now: datetime, prune_before: datetime
     ) -> None:
